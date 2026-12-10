@@ -1,0 +1,11 @@
+{
+  "name": "deskmate-plugin-memory",
+  "version": "0.1.0",
+  "description": "Memory plugin for Deskmate: agents search and write the owner's memories, the owner can undo every write",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test \"src/**/*.test.ts\" \"ui/**/*.test.ts\""
+  }
+}

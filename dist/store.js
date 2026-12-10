@@ -1,0 +1,379 @@
+import { SearchIndex, recencyBoost } from "./search.js";
+import { LIMITS } from "./types.js";
+import { chars, InputError, kindOf, linksOf, memoryId, mergeLinks, rec, rejectSecrets, tagsOf, text } from "./validate.js";
+const RECEIPTS_KEPT = 200;
+const nowIso = (now)=>new Date(now).toISOString();
+export class MemoryStore {
+    memories = new Map();
+    history = new Map();
+    receipts = new Map();
+    index = new SearchIndex();
+    writes = new Map();
+    data;
+    now;
+    random;
+    constructor(data, now = Date.now, random = Math.random){
+        this.data = data;
+        this.now = now;
+        this.random = random;
+    }
+    load(all) {
+        for (const [key, value] of Object.entries(all)){
+            if (key.startsWith("m.")) {
+                const m = readMemory(value);
+                if (m) {
+                    this.memories.set(m.id, m);
+                    this.index.put(m);
+                }
+            } else if (key.startsWith("h.") && Array.isArray(value)) this.history.set(key.slice(2), value);
+            else if (key.startsWith("r.") && rec(value)) this.receipts.set(key.slice(2), value);
+        }
+    }
+    visible(m, o) {
+        if (o.audience === "peer" && m.share !== "peer") return false;
+        return m.scope.type === "general" || m.scope.project === o.project;
+    }
+    find(id, o) {
+        const m = this.memories.get(id);
+        if (!m || !this.visible(m, o)) throw new InputError(`No memory ${id}.`);
+        return m;
+    }
+    search(input, o) {
+        const now = this.now();
+        const q = input.query?.trim() ?? "";
+        const hits = [];
+        const facets = new Map();
+        for (const m of this.memories.values()){
+            if (!this.visible(m, o)) continue;
+            if (m.status === "archived" !== (input.archived === true)) continue;
+            if (input.kind && m.kind !== input.kind) continue;
+            const sc = input.scope ?? "both";
+            if (sc !== "both" && m.scope.type !== sc) continue;
+            if (input.tags?.length && !input.tags.every((t)=>m.tags.includes(t))) continue;
+            let score = q ? this.index.score(m.id, q) : 1;
+            if (q && score === 0) continue;
+            if (m.scope.type === "project") score *= 1.5;
+            score *= recencyBoost(m, now);
+            hits.push({
+                m,
+                score
+            });
+            for (const t of m.tags)facets.set(t, (facets.get(t) ?? 0) + 1);
+        }
+        hits.sort((a, b)=>b.score - a.score || b.m.updatedAt.localeCompare(a.m.updatedAt));
+        const limit = Math.min(input.limit ?? 10, LIMITS.searchLimit);
+        return {
+            total: hits.length,
+            hits: hits.slice(0, limit).map(({ m, score })=>({
+                    ...indexLine(m),
+                    score: Math.round(score * 100) / 100
+                })),
+            tags: Object.fromEntries([
+                ...facets
+            ].sort((a, b)=>b[1] - a[1]).slice(0, 30))
+        };
+    }
+    get(ids, o) {
+        const out = ids.map((id)=>{
+            const m = this.find(id, o);
+            this.touch(m);
+            const titleOf = (to)=>{
+                const t = this.memories.get(to);
+                return t && this.visible(t, o) ? t.title : undefined;
+            };
+            const linked = m.links.map((l)=>({
+                    ...l,
+                    title: titleOf(l.to)
+                })).filter((l)=>l.title !== undefined);
+            const backlinks = [
+                ...this.memories.values()
+            ].filter((x)=>x.id !== m.id && this.visible(x, o) && x.links.some((l)=>l.to === m.id)).map((x)=>({
+                    id: x.id,
+                    title: x.title
+                }));
+            const last = this.history.get(m.id)?.at(-1);
+            return {
+                ...m,
+                links: linked,
+                backlinks,
+                ...last ? {
+                    lastChangedBy: last.by
+                } : {}
+            };
+        });
+        return out;
+    }
+    touch(m) {
+        const next = {
+            ...m,
+            lastUsedAt: nowIso(this.now()),
+            useCount: m.useCount + 1
+        };
+        this.memories.set(m.id, next);
+        void this.data.write(`m.${m.id}`, next).catch(()=>{});
+    }
+    topTags(o, n = 30) {
+        const c = new Map();
+        for (const m of this.memories.values())if (m.status === "active" && this.visible(m, o)) for (const t of m.tags)c.set(t, (c.get(t) ?? 0) + 1);
+        return [
+            ...c
+        ].sort((a, b)=>b[1] - a[1]).slice(0, n).map(([t])=>t);
+    }
+    async save(raw, o, by) {
+        const r = rec(raw) ?? {};
+        this.rateLimit(o, by);
+        const id = r.id === undefined ? undefined : memoryId(r.id);
+        const before = id ? this.find(id, o) : undefined;
+        if (before && by.by === "agent" && before.source.by === "owner") throw new InputError("This memory was written by the owner; agents cannot change it. Suggest the change to the owner in the chat instead.");
+        if (before && r.rev !== before.rev) throw new InputError(`rev mismatch: the memory is at rev ${before.rev}. Read it again with memory_get, then retry.`);
+        const kind = kindOf(r.kind) ?? before?.kind ?? "project";
+        const title = text(r.title, "title", LIMITS.title, !before) ?? before?.title ?? "";
+        const body = text(r.body, "body", LIMITS.body, !before) ?? before?.body ?? "";
+        const hook = text(r.hook, "hook", LIMITS.hook) ?? before?.hook ?? firstLine(body, LIMITS.hook);
+        rejectSecrets(title, hook, body);
+        const tags = tagsOf(r.tags) ?? before?.tags ?? [];
+        const known = (to)=>{
+            const t = this.memories.get(to);
+            return t !== undefined && this.visible(t, o);
+        };
+        const explicit = linksOf(r.links);
+        for (const l of explicit ?? [])if (!known(l.to)) throw new InputError(`links: no memory ${l.to}.`);
+        const links = mergeLinks(explicit ?? before?.links ?? [], body, id).filter((l)=>known(l.to));
+        const scope = this.scopeFor(r.scope, kind, o, before);
+        const at = nowIso(this.now());
+        const memory = before ? {
+            ...before,
+            kind,
+            title,
+            hook,
+            body,
+            tags,
+            links,
+            scope,
+            rev: before.rev + 1,
+            updatedAt: at
+        } : {
+            id: this.newId(),
+            kind,
+            title,
+            hook,
+            body,
+            scope,
+            tags,
+            links,
+            autoload: false,
+            share: scope.type === "project" ? "peer" : "private",
+            source: by,
+            status: "active",
+            rev: 1,
+            createdAt: at,
+            updatedAt: at,
+            useCount: 0
+        };
+        const duplicates = before ? [] : this.similar(memory, o);
+        await this.put(memory, before ?? null, by);
+        await this.supersede(memory, o, by);
+        const receipt = await this.receipt(memory.id, before ? "update" : "create", before ?? null, memory);
+        return {
+            memory,
+            receipt,
+            duplicates
+        };
+    }
+    async archive(raw, o, by) {
+        const r = rec(raw) ?? {};
+        this.rateLimit(o, by);
+        const before = this.find(memoryId(r.id), o);
+        const reason = text(r.reason, "reason", LIMITS.reason, true) ?? "";
+        if (by.by === "agent" && before.source.by === "owner") throw new InputError("This memory was written by the owner; agents cannot archive it. Suggest it to the owner instead.");
+        if (before.status === "archived") throw new InputError(`${before.id} is already archived.`);
+        const memory = {
+            ...before,
+            status: "archived",
+            archivedReason: reason,
+            rev: before.rev + 1,
+            updatedAt: nowIso(this.now())
+        };
+        await this.put(memory, before, by);
+        const receipt = await this.receipt(memory.id, "archive", before, memory);
+        return {
+            memory,
+            receipt,
+            duplicates: []
+        };
+    }
+    async undo(receiptId, action) {
+        const r = this.receipts.get(receiptId);
+        if (!r) throw new InputError("This change is too old to undo.");
+        const cur = this.memories.get(r.memory);
+        if (!cur) throw new InputError("The memory has been deleted.");
+        const at = nowIso(this.now());
+        const target = action === "redo" ? r.after : r.before ?? {
+            ...r.after,
+            status: "archived",
+            archivedReason: "undone by owner"
+        };
+        const next = {
+            ...target,
+            autoload: cur.autoload,
+            share: cur.share,
+            rev: cur.rev + 1,
+            updatedAt: at,
+            useCount: cur.useCount,
+            ...cur.lastUsedAt ? {
+                lastUsedAt: cur.lastUsedAt
+            } : {}
+        };
+        if (next.status === "active") delete next.archivedReason;
+        await this.put(next, cur, {
+            by: "owner"
+        });
+        return next;
+    }
+    async put(m, before, by) {
+        this.memories.set(m.id, m);
+        this.index.put(m);
+        await this.data.write(`m.${m.id}`, m);
+        if (before) {
+            const h = [
+                ...this.history.get(m.id) ?? [],
+                {
+                    rev: before.rev,
+                    at: nowIso(this.now()),
+                    by,
+                    memory: before
+                }
+            ].slice(-LIMITS.history);
+            this.history.set(m.id, h);
+            await this.data.write(`h.${m.id}`, h);
+        }
+    }
+    async remove(id) {
+        this.memories.delete(id);
+        this.history.delete(id);
+        this.index.remove(id);
+        await this.data.write(`m.${id}`, null);
+        await this.data.write(`h.${id}`, null);
+    }
+    versions(id) {
+        return this.history.get(id) ?? [];
+    }
+    async supersede(m, o, by) {
+        for (const l of m.links){
+            if (l.rel !== "supersedes") continue;
+            const old = this.memories.get(l.to);
+            if (!old || old.status === "archived" || !this.visible(old, o)) continue;
+            await this.put({
+                ...old,
+                status: "archived",
+                archivedReason: `superseded by ${m.id}`,
+                rev: old.rev + 1,
+                updatedAt: m.updatedAt
+            }, old, by);
+        }
+    }
+    async receipt(memory, action, before, after) {
+        const id = `r${this.now().toString(36)}${Math.floor(this.random() * 1e6).toString(36)}`;
+        const r = {
+            id,
+            memory,
+            action,
+            before,
+            after,
+            at: nowIso(this.now())
+        };
+        this.receipts.set(id, r);
+        await this.data.write(`r.${id}`, r);
+        const extra = this.receipts.size - RECEIPTS_KEPT;
+        if (extra > 0) for (const old of [
+            ...this.receipts.keys()
+        ].slice(0, extra)){
+            this.receipts.delete(old);
+            await this.data.write(`r.${old}`, null);
+        }
+        return r;
+    }
+    scopeFor(raw, kind, o, before) {
+        if (raw !== undefined && raw !== "project" && raw !== "general") throw new InputError('scope must be "project" or "general".');
+        const want = raw ?? (before ? before.scope.type : kind === "user" || kind === "person" ? "general" : "project");
+        if (before) {
+            if (want !== before.scope.type) throw new InputError("Only the owner can move a memory between project and general.");
+            return before.scope;
+        }
+        if (want === "general") return {
+            type: "general"
+        };
+        if (!o.project) throw new InputError('There is no current project here; use scope "general".');
+        return {
+            type: "project",
+            project: o.project,
+            ...o.projectName ? {
+                name: o.projectName
+            } : {}
+        };
+    }
+    rateLimit(o, by) {
+        if (by.by !== "agent") return;
+        const key = o.session ?? "";
+        const now = this.now();
+        const recent = (this.writes.get(key) ?? []).filter((t)=>now - t < 60_000);
+        if (recent.length >= LIMITS.writesPerMinute) throw new InputError("Too many memory writes in this conversation in the last minute. Stop and check with the owner.");
+        recent.push(now);
+        this.writes.set(key, recent);
+    }
+    similar(m, o) {
+        const q = `${m.title} ${m.hook}`;
+        const top = this.search({
+            query: q,
+            limit: 5
+        }, o).hits;
+        const best = top[0]?.score ?? 0;
+        return top.filter((h)=>h.id !== m.id && h.score >= Math.max(2, best * 0.6)).slice(0, 3).map((h)=>({
+                id: h.id,
+                title: h.title
+            }));
+    }
+    newId() {
+        for(;;){
+            const id = `m-${Math.floor(this.random() * 36 ** 6).toString(36).padStart(6, "0")}`;
+            if (!this.memories.has(id)) return id;
+        }
+    }
+}
+export function indexLine(m) {
+    return {
+        id: m.id,
+        kind: m.kind,
+        title: m.title,
+        hook: m.hook,
+        tags: m.tags,
+        scope: m.scope.type,
+        updatedAt: m.updatedAt,
+        ...m.status === "archived" ? {
+            archived: m.archivedReason ?? true
+        } : {}
+    };
+}
+function firstLine(body, max) {
+    const line = body.split("\n").find((l)=>l.trim()) ?? "";
+    const cs = [
+        ...line.replace(/^#+\s*/, "").trim()
+    ];
+    return cs.length > max ? `${cs.slice(0, max - 1).join("")}…` : cs.join("");
+}
+export function readMemory(v) {
+    const r = rec(v);
+    if (!r) return undefined;
+    const ok = typeof r.id === "string" && typeof r.title === "string" && typeof r.body === "string" && typeof r.rev === "number" && rec(r.scope) !== undefined && Array.isArray(r.tags) && Array.isArray(r.links);
+    if (!ok) return undefined;
+    const m = r;
+    return {
+        ...m,
+        hook: typeof m.hook === "string" ? m.hook : "",
+        useCount: typeof m.useCount === "number" ? m.useCount : 0,
+        autoload: m.autoload === true,
+        share: m.share === "peer" ? "peer" : "private",
+        status: m.status === "archived" ? "archived" : "active"
+    };
+}
+export { chars };

@@ -1,0 +1,542 @@
+import { SearchIndex, recencyBoost } from "./search.ts";
+import {
+  type Kind,
+  LIMITS,
+  type Link,
+  type Memory,
+  type Origin,
+  type Scope,
+  type Source,
+  type Version,
+} from "./types.ts";
+import {
+  chars,
+  InputError,
+  kindOf,
+  linksOf,
+  memoryId,
+  mergeLinks,
+  rec,
+  rejectSecrets,
+  tagsOf,
+  text,
+} from "./validate.ts";
+
+/**
+ * 记忆的存取（adr-027 §4、§5、§8）。存在 ctx.data 里，一条一个键：
+ * m.<id> 本体，h.<id> 最近 5 版历史，r.<回执号> 回执（撤回用），最近 200 张。
+ * 读的边界按来处判：项目的只在这个项目里读得到；别的项目的 id 回「没有这条」。
+ */
+
+export interface DataPort {
+  write(key: string, value: unknown): Promise<void>;
+}
+
+/** 一张回执：撤回回到 before，恢复回到 after；before 为空是新建的 */
+export interface ReceiptRecord {
+  id: string;
+  memory: string;
+  action: "create" | "update" | "archive";
+  before: Memory | null;
+  after: Memory;
+  at: string;
+}
+
+export interface SaveResult {
+  memory: Memory;
+  receipt: ReceiptRecord;
+  duplicates: { id: string; title: string }[];
+}
+
+const RECEIPTS_KEPT = 200;
+const nowIso = (now: number) => new Date(now).toISOString();
+
+export class MemoryStore {
+  readonly memories = new Map<string, Memory>();
+  private readonly history = new Map<string, Version[]>();
+  private readonly receipts = new Map<string, ReceiptRecord>();
+  private readonly index = new SearchIndex();
+  private readonly writes = new Map<string, number[]>();
+
+  private readonly data: DataPort;
+  private readonly now: () => number;
+  private readonly random: () => number;
+
+  constructor(
+    data: DataPort,
+    now: () => number = Date.now,
+    random: () => number = Math.random,
+  ) {
+    this.data = data;
+    this.now = now;
+    this.random = random;
+  }
+
+  /** 启动时读全量（ctx.data.get() 的整份），坏的条目跳过 */
+  load(all: Record<string, unknown>): void {
+    for (const [key, value] of Object.entries(all)) {
+      if (key.startsWith("m.")) {
+        const m = readMemory(value);
+        if (m) {
+          this.memories.set(m.id, m);
+          this.index.put(m);
+        }
+      } else if (key.startsWith("h.") && Array.isArray(value))
+        this.history.set(key.slice(2), value as Version[]);
+      else if (key.startsWith("r.") && rec(value))
+        this.receipts.set(key.slice(2), value as unknown as ReceiptRecord);
+    }
+  }
+
+  // ---- 边界 ----
+
+  /** 这个来处读得到这条吗：项目的要同一个项目；同事来问的只给 peer */
+  visible(m: Memory, o: Origin): boolean {
+    if (o.audience === "peer" && m.share !== "peer") return false;
+    return m.scope.type === "general" || m.scope.project === o.project;
+  }
+
+  private find(id: string, o: Origin): Memory {
+    const m = this.memories.get(id);
+    if (!m || !this.visible(m, o))
+      throw new InputError(`No memory ${id}.`);
+    return m;
+  }
+
+  // ---- 读 ----
+
+  search(
+    input: {
+      query?: string;
+      tags?: string[];
+      kind?: Kind;
+      scope?: "project" | "general" | "both";
+      limit?: number;
+      archived?: boolean;
+    },
+    o: Origin,
+  ) {
+    const now = this.now();
+    const q = input.query?.trim() ?? "";
+    const hits: { m: Memory; score: number }[] = [];
+    const facets = new Map<string, number>();
+    for (const m of this.memories.values()) {
+      if (!this.visible(m, o)) continue;
+      if ((m.status === "archived") !== (input.archived === true)) continue;
+      if (input.kind && m.kind !== input.kind) continue;
+      const sc = input.scope ?? "both";
+      if (sc !== "both" && m.scope.type !== sc) continue;
+      if (input.tags?.length && !input.tags.every((t) => m.tags.includes(t)))
+        continue;
+      let score = q ? this.index.score(m.id, q) : 1;
+      if (q && score === 0) continue;
+      if (m.scope.type === "project") score *= 1.5;
+      score *= recencyBoost(m, now);
+      hits.push({ m, score });
+      for (const t of m.tags) facets.set(t, (facets.get(t) ?? 0) + 1);
+    }
+    hits.sort(
+      (a, b) =>
+        b.score - a.score || b.m.updatedAt.localeCompare(a.m.updatedAt),
+    );
+    const limit = Math.min(input.limit ?? 10, LIMITS.searchLimit);
+    return {
+      total: hits.length,
+      hits: hits.slice(0, limit).map(({ m, score }) => ({
+        ...indexLine(m),
+        score: Math.round(score * 100) / 100,
+      })),
+      tags: Object.fromEntries(
+        [...facets].sort((a, b) => b[1] - a[1]).slice(0, 30),
+      ),
+    };
+  }
+
+  /** 全文 + 关联的标题；记一笔用到 */
+  get(ids: string[], o: Origin) {
+    const out = ids.map((id) => {
+      const m = this.find(id, o);
+      this.touch(m);
+      const titleOf = (to: string) => {
+        const t = this.memories.get(to);
+        return t && this.visible(t, o) ? t.title : undefined;
+      };
+      const linked = m.links
+        .map((l) => ({ ...l, title: titleOf(l.to) }))
+        .filter((l) => l.title !== undefined);
+      const backlinks = [...this.memories.values()]
+        .filter(
+          (x) =>
+            x.id !== m.id &&
+            this.visible(x, o) &&
+            x.links.some((l) => l.to === m.id),
+        )
+        .map((x) => ({ id: x.id, title: x.title }));
+      const last = this.history.get(m.id)?.at(-1);
+      return {
+        ...m,
+        links: linked,
+        backlinks,
+        ...(last ? { lastChangedBy: last.by } : {}),
+      };
+    });
+    return out;
+  }
+
+  /** 用到一次：更新 lastUsedAt、useCount（写盘由 ctx.data 合批） */
+  touch(m: Memory): void {
+    const next = {
+      ...m,
+      lastUsedAt: nowIso(this.now()),
+      useCount: m.useCount + 1,
+    };
+    this.memories.set(m.id, next);
+    void this.data.write(`m.${m.id}`, next).catch(() => {});
+  }
+
+  /** 常用标签，带入块末尾附上，让 agent 先用已有的 */
+  topTags(o: Origin, n = 30): string[] {
+    const c = new Map<string, number>();
+    for (const m of this.memories.values())
+      if (m.status === "active" && this.visible(m, o))
+        for (const t of m.tags) c.set(t, (c.get(t) ?? 0) + 1);
+    return [...c]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, n)
+      .map(([t]) => t);
+  }
+
+  // ---- agent 写 ----
+
+  /**
+   * memory_save：不带 id 是新建；带 id 要带 rev。agent 只能改 agent 写的；autoload 传了也不理。
+   * 疑似重复照存，结果里列出来让 agent 决定合不合并。
+   */
+  async save(raw: unknown, o: Origin, by: Source): Promise<SaveResult> {
+    const r = rec(raw) ?? {};
+    this.rateLimit(o, by);
+    const id = r.id === undefined ? undefined : memoryId(r.id);
+    const before = id ? this.find(id, o) : undefined;
+    if (before && by.by === "agent" && before.source.by === "owner")
+      throw new InputError(
+        "This memory was written by the owner; agents cannot change it. Suggest the change to the owner in the chat instead.",
+      );
+    if (before && r.rev !== before.rev)
+      throw new InputError(
+        `rev mismatch: the memory is at rev ${before.rev}. Read it again with memory_get, then retry.`,
+      );
+    const kind = kindOf(r.kind) ?? before?.kind ?? "project";
+    const title = text(r.title, "title", LIMITS.title, !before) ?? before?.title ?? "";
+    const body = text(r.body, "body", LIMITS.body, !before) ?? before?.body ?? "";
+    const hook =
+      text(r.hook, "hook", LIMITS.hook) ??
+      before?.hook ??
+      firstLine(body, LIMITS.hook);
+    rejectSecrets(title, hook, body);
+    const tags = tagsOf(r.tags) ?? before?.tags ?? [];
+    const known = (to: string) => {
+      const t = this.memories.get(to);
+      return t !== undefined && this.visible(t, o);
+    };
+    const explicit = linksOf(r.links);
+    for (const l of explicit ?? [])
+      if (!known(l.to)) throw new InputError(`links: no memory ${l.to}.`);
+    // 正文里 [[id]] 指向不存在的（比如导入时还没建的）不算关联，不报错
+    const links = mergeLinks(explicit ?? before?.links ?? [], body, id).filter(
+      (l) => known(l.to),
+    );
+    const scope = this.scopeFor(r.scope, kind, o, before);
+    const at = nowIso(this.now());
+    const memory: Memory = before
+      ? {
+          ...before,
+          kind,
+          title,
+          hook,
+          body,
+          tags,
+          links,
+          scope,
+          rev: before.rev + 1,
+          updatedAt: at,
+        }
+      : {
+          id: this.newId(),
+          kind,
+          title,
+          hook,
+          body,
+          scope,
+          tags,
+          links,
+          autoload: false,
+          share: scope.type === "project" ? "peer" : "private",
+          source: by,
+          status: "active",
+          rev: 1,
+          createdAt: at,
+          updatedAt: at,
+          useCount: 0,
+        };
+    const duplicates = before ? [] : this.similar(memory, o);
+    await this.put(memory, before ?? null, by);
+    await this.supersede(memory, o, by);
+    const receipt = await this.receipt(
+      memory.id,
+      before ? "update" : "create",
+      before ?? null,
+      memory,
+    );
+    return { memory, receipt, duplicates };
+  }
+
+  /** memory_archive：agent 只能归档 agent 写的 */
+  async archive(raw: unknown, o: Origin, by: Source): Promise<SaveResult> {
+    const r = rec(raw) ?? {};
+    this.rateLimit(o, by);
+    const before = this.find(memoryId(r.id), o);
+    const reason = text(r.reason, "reason", LIMITS.reason, true) ?? "";
+    if (by.by === "agent" && before.source.by === "owner")
+      throw new InputError(
+        "This memory was written by the owner; agents cannot archive it. Suggest it to the owner instead.",
+      );
+    if (before.status === "archived")
+      throw new InputError(`${before.id} is already archived.`);
+    const memory: Memory = {
+      ...before,
+      status: "archived",
+      archivedReason: reason,
+      rev: before.rev + 1,
+      updatedAt: nowIso(this.now()),
+    };
+    await this.put(memory, before, by);
+    const receipt = await this.receipt(memory.id, "archive", before, memory);
+    return { memory, receipt, duplicates: [] };
+  }
+
+  // ---- 主人撤回、恢复（经内核的回执按钮） ----
+
+  /** 撤回回到 before（新建的就归档），恢复回到 after；都作为新的一版写入，历史里都在 */
+  async undo(receiptId: string, action: "undo" | "redo"): Promise<Memory> {
+    const r = this.receipts.get(receiptId);
+    if (!r) throw new InputError("This change is too old to undo.");
+    const cur = this.memories.get(r.memory);
+    if (!cur) throw new InputError("The memory has been deleted.");
+    const at = nowIso(this.now());
+    const target =
+      action === "redo"
+        ? r.after
+        : (r.before ?? {
+            ...r.after,
+            status: "archived" as const,
+            archivedReason: "undone by owner",
+          });
+    const next: Memory = {
+      ...target,
+      autoload: cur.autoload,
+      share: cur.share,
+      rev: cur.rev + 1,
+      updatedAt: at,
+      useCount: cur.useCount,
+      ...(cur.lastUsedAt ? { lastUsedAt: cur.lastUsedAt } : {}),
+    };
+    if (next.status === "active") delete next.archivedReason;
+    await this.put(next, cur, { by: "owner" });
+    return next;
+  }
+
+  // ---- 内部 ----
+
+  /** 写一条：存本体、推一版历史、改索引 */
+  async put(m: Memory, before: Memory | null, by: Source): Promise<void> {
+    this.memories.set(m.id, m);
+    this.index.put(m);
+    await this.data.write(`m.${m.id}`, m);
+    if (before) {
+      const h = [
+        ...(this.history.get(m.id) ?? []),
+        { rev: before.rev, at: nowIso(this.now()), by, memory: before },
+      ].slice(-LIMITS.history);
+      this.history.set(m.id, h);
+      await this.data.write(`h.${m.id}`, h);
+    }
+  }
+
+  /** 永久删除（只有主人、只删已归档的）：本体、历史都去掉 */
+  async remove(id: string): Promise<void> {
+    this.memories.delete(id);
+    this.history.delete(id);
+    this.index.remove(id);
+    await this.data.write(`m.${id}`, null);
+    await this.data.write(`h.${id}`, null);
+  }
+
+  versions(id: string): Version[] {
+    return this.history.get(id) ?? [];
+  }
+
+  /** 新的取代旧的：旧的自动归档 */
+  private async supersede(m: Memory, o: Origin, by: Source): Promise<void> {
+    for (const l of m.links) {
+      if (l.rel !== "supersedes") continue;
+      const old = this.memories.get(l.to);
+      if (!old || old.status === "archived" || !this.visible(old, o)) continue;
+      await this.put(
+        {
+          ...old,
+          status: "archived",
+          archivedReason: `superseded by ${m.id}`,
+          rev: old.rev + 1,
+          updatedAt: m.updatedAt,
+        },
+        old,
+        by,
+      );
+    }
+  }
+
+  private async receipt(
+    memory: string,
+    action: ReceiptRecord["action"],
+    before: Memory | null,
+    after: Memory,
+  ): Promise<ReceiptRecord> {
+    const id = `r${this.now().toString(36)}${Math.floor(this.random() * 1e6).toString(36)}`;
+    const r: ReceiptRecord = {
+      id,
+      memory,
+      action,
+      before,
+      after,
+      at: nowIso(this.now()),
+    };
+    this.receipts.set(id, r);
+    await this.data.write(`r.${id}`, r);
+    // 只留最近 200 张
+    const extra = this.receipts.size - RECEIPTS_KEPT;
+    if (extra > 0)
+      for (const old of [...this.receipts.keys()].slice(0, extra)) {
+        this.receipts.delete(old);
+        await this.data.write(`r.${old}`, null);
+      }
+    return r;
+  }
+
+  /**
+   * 范围：agent 只能填 project（= 当前项目）或 general；不填时 user、person 默认非项目，其余默认当前项目。
+   * 改已有的不许挪范围（挪了就换了一批对话读得到，是主人的事）。没有项目的来处只能写非项目的。
+   */
+  private scopeFor(
+    raw: unknown,
+    kind: Kind,
+    o: Origin,
+    before: Memory | undefined,
+  ): Scope {
+    if (raw !== undefined && raw !== "project" && raw !== "general")
+      throw new InputError('scope must be "project" or "general".');
+    const want =
+      (raw as "project" | "general" | undefined) ??
+      (before
+        ? before.scope.type
+        : kind === "user" || kind === "person"
+          ? "general"
+          : "project");
+    if (before) {
+      if (want !== before.scope.type)
+        throw new InputError(
+          "Only the owner can move a memory between project and general.",
+        );
+      return before.scope;
+    }
+    if (want === "general") return { type: "general" };
+    if (!o.project)
+      throw new InputError(
+        'There is no current project here; use scope "general".',
+      );
+    return {
+      type: "project",
+      project: o.project,
+      ...(o.projectName ? { name: o.projectName } : {}),
+    };
+  }
+
+  /** 同一个对话一分钟内超过 20 次写，后面的拒掉（防 agent 打转） */
+  private rateLimit(o: Origin, by: Source): void {
+    if (by.by !== "agent") return;
+    const key = o.session ?? "";
+    const now = this.now();
+    const recent = (this.writes.get(key) ?? []).filter((t) => now - t < 60_000);
+    if (recent.length >= LIMITS.writesPerMinute)
+      throw new InputError(
+        "Too many memory writes in this conversation in the last minute. Stop and check with the owner.",
+      );
+    recent.push(now);
+    this.writes.set(key, recent);
+  }
+
+  /** 疑似重复：同范围里标题或摘要相关度高的 */
+  private similar(m: Memory, o: Origin): { id: string; title: string }[] {
+    const q = `${m.title} ${m.hook}`;
+    const top = this.search({ query: q, limit: 5 }, o).hits;
+    const best = top[0]?.score ?? 0;
+    return top
+      .filter((h) => h.id !== m.id && h.score >= Math.max(2, best * 0.6))
+      .slice(0, 3)
+      .map((h) => ({ id: h.id, title: h.title }));
+  }
+
+  private newId(): string {
+    for (;;) {
+      const id = `m-${Math.floor(this.random() * 36 ** 6)
+        .toString(36)
+        .padStart(6, "0")}`;
+      if (!this.memories.has(id)) return id;
+    }
+  }
+}
+
+/** 搜索结果、带入计数里的一行：标题、摘要、标签、范围、种类 */
+export function indexLine(m: Memory) {
+  return {
+    id: m.id,
+    kind: m.kind,
+    title: m.title,
+    hook: m.hook,
+    tags: m.tags,
+    scope: m.scope.type,
+    updatedAt: m.updatedAt,
+    ...(m.status === "archived" ? { archived: m.archivedReason ?? true } : {}),
+  };
+}
+
+function firstLine(body: string, max: number): string {
+  const line = body.split("\n").find((l) => l.trim()) ?? "";
+  const cs = [...line.replace(/^#+\s*/, "").trim()];
+  return cs.length > max ? `${cs.slice(0, max - 1).join("")}…` : cs.join("");
+}
+
+/** 存盘读回来的也逐项查（硬规矩 4）：缺关键字段的丢掉 */
+export function readMemory(v: unknown): Memory | undefined {
+  const r = rec(v);
+  if (!r) return undefined;
+  const ok =
+    typeof r.id === "string" &&
+    typeof r.title === "string" &&
+    typeof r.body === "string" &&
+    typeof r.rev === "number" &&
+    rec(r.scope) !== undefined &&
+    Array.isArray(r.tags) &&
+    Array.isArray(r.links);
+  if (!ok) return undefined;
+  const m = r as unknown as Memory;
+  return {
+    ...m,
+    hook: typeof m.hook === "string" ? m.hook : "",
+    useCount: typeof m.useCount === "number" ? m.useCount : 0,
+    autoload: m.autoload === true,
+    share: m.share === "peer" ? "peer" : "private",
+    status: m.status === "archived" ? "archived" : "active",
+  };
+}
+
+export { chars, type Link };

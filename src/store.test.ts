@@ -1,0 +1,145 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { autoloadFor } from "./context.ts";
+import { MemoryStore } from "./store.ts";
+import { tokenize } from "./search.ts";
+import { receiptView } from "./tools.ts";
+import type { Origin } from "./types.ts";
+import { looksSecret } from "./validate.ts";
+
+function setup() {
+  const data = new Map<string, unknown>();
+  let t = Date.parse("2026-12-10T00:00:00Z");
+  let r = 0;
+  const store = new MemoryStore(
+    {
+      write: async (k, v) => {
+        if (v === null) data.delete(k);
+        else data.set(k, structuredClone(v));
+      },
+    },
+    () => (t += 1),
+    () => ((r = (r * 9301 + 49297) % 233280), r / 233280),
+  );
+  return { store, data };
+}
+
+const A: Origin = { audience: "owner", session: "s1", project: "pa", projectName: "alpha" };
+const B: Origin = { audience: "owner", session: "s2", project: "pb" };
+const NONE: Origin = { audience: "owner" };
+const AGENT = { by: "agent" as const, agent: "codex", session: "s1" };
+
+test("切词：拉丁按词小写，汉字单字加相邻两字", () => {
+  assert.deepEqual(tokenize("Release 发布前"), ["release", "发", "布", "前", "发布", "布前"]);
+});
+
+test("范围：项目的只在本项目读得到，别的项目的 id 回没有这条；非项目的处处可读；没有项目的来处只能写非项目的", async () => {
+  const { store } = setup();
+  const p = await store.save({ title: "用 pnpm", body: "这个仓库用 pnpm 装依赖" }, A, AGENT);
+  const g = await store.save({ kind: "user", title: "主人用中文", body: "回复用中文" }, B, AGENT);
+  assert.equal(p.memory.scope.type, "project");
+  assert.deepEqual(p.memory.scope, { type: "project", project: "pa", name: "alpha" });
+  assert.equal(g.memory.scope.type, "general", "user 默认非项目");
+  assert.equal(p.memory.share, "peer");
+  assert.equal(g.memory.share, "private");
+  assert.equal(store.search({ query: "pnpm" }, A).total, 1);
+  assert.equal(store.search({ query: "pnpm" }, B).total, 0);
+  assert.throws(() => store.get([p.memory.id], B), /No memory/);
+  assert.equal(store.get([g.memory.id], A)[0]?.title, "主人用中文");
+  await assert.rejects(store.save({ title: "x", body: "y" }, NONE, AGENT), /scope "general"/);
+  const peer: Origin = { ...A, audience: "peer" };
+  assert.equal(store.search({}, peer).total, 1, "同事只看得到 peer 的");
+});
+
+test("写入的护栏：超限不截断、像密钥的拒、agent 改不了主人写的、rev 要对、不许 agent 挪范围", async () => {
+  const { store } = setup();
+  await assert.rejects(store.save({ title: "x".repeat(41), body: "b" }, A, AGENT), /title is 41 characters; the limit is 40/);
+  await assert.rejects(
+    store.save({ title: "key", body: "api_key = sk-abcdefghijklmnopqrstu" }, A, AGENT),
+    /secret/,
+  );
+  const mine = await store.save({ title: "主人的", body: "b" }, A, { by: "owner" });
+  await assert.rejects(store.save({ id: mine.memory.id, rev: 1, body: "c" }, A, AGENT), /written by the owner/);
+  const a = await store.save({ title: "agent 的", body: "b" }, A, AGENT);
+  await assert.rejects(store.save({ id: a.memory.id, rev: 9, body: "c" }, A, AGENT), /rev mismatch/);
+  await assert.rejects(store.save({ id: a.memory.id, rev: 1, scope: "general" }, A, AGENT), /Only the owner/);
+  const up = await store.save({ id: a.memory.id, rev: 1, body: "c", autoload: true }, A, AGENT);
+  assert.equal(up.memory.rev, 2);
+  assert.equal(up.memory.autoload, false, "agent 传的 autoload 不理");
+  assert.equal(store.versions(a.memory.id).length, 1);
+});
+
+test("密钥识别：常见前缀、私钥头、key=值；普通文字不误伤", () => {
+  for (const s of ["ghp_abcdefghijklmnopqrstuvwxyz12", "-----BEGIN RSA PRIVATE KEY-----", "password: hunter22", "AKIAABCDEFGHIJKLMNOP"])
+    assert.ok(looksSecret(s), s);
+  for (const s of ["用 make dev-stop 停开发进程", "token 计费按月算", "the key insight is speed"])
+    assert.ok(!looksSecret(s), s);
+});
+
+test("supersedes 让旧的自动归档；疑似重复照存并列出来", async () => {
+  const { store } = setup();
+  const old = await store.save({ title: "发布流程", body: "先合 main 再发布" }, A, AGENT);
+  const dup = await store.save({ title: "发布流程", body: "先合 main 再发布，查漏合分支" }, A, AGENT);
+  assert.deepEqual(dup.duplicates.map((d) => d.id), [old.memory.id]);
+  const next = await store.save(
+    { title: "发布流程 v2", body: "新的", links: [{ to: old.memory.id, rel: "supersedes" }] },
+    A,
+    AGENT,
+  );
+  assert.equal(store.memories.get(old.memory.id)?.status, "archived");
+  assert.match(store.memories.get(old.memory.id)?.archivedReason ?? "", new RegExp(next.memory.id));
+});
+
+test("撤回：新建的归档、改的回到改之前、归档的恢复；恢复再回去；都留历史", async () => {
+  const { store } = setup();
+  const c = await store.save({ title: "t1", body: "b1" }, A, AGENT);
+  await store.undo(c.receipt.id, "undo");
+  assert.equal(store.memories.get(c.memory.id)?.status, "archived");
+  await store.undo(c.receipt.id, "redo");
+  assert.equal(store.memories.get(c.memory.id)?.status, "active");
+  const cur = store.memories.get(c.memory.id);
+  const u = await store.save({ id: c.memory.id, rev: cur?.rev, body: "b2" }, A, AGENT);
+  await store.undo(u.receipt.id, "undo");
+  assert.equal(store.memories.get(c.memory.id)?.body, "b1");
+  const a = await store.archive({ id: c.memory.id, reason: "过时" }, A, AGENT);
+  await store.undo(a.receipt.id, "undo");
+  assert.equal(store.memories.get(c.memory.id)?.status, "active");
+  assert.equal(store.versions(c.memory.id).length, 5, "只留最近 5 版");
+  await assert.rejects(store.undo("nope", "undo"), /too old/);
+});
+
+test("回执：新建只有后，修改列前后，标题和范围给主人看", async () => {
+  const { store } = setup();
+  const c = await store.save({ title: "用 pnpm", body: "b", tags: ["Build", "#dev"] }, A, AGENT);
+  const v = receiptView(c.receipt) as { receipt: { title: string; scope: string; changes: { label: string; before?: string; after?: string }[] } };
+  assert.equal(v.receipt.title, "写入记忆：用 pnpm");
+  assert.equal(v.receipt.scope, "项目 alpha");
+  assert.deepEqual(v.receipt.changes.find((x) => x.label === "标签"), { label: "标签", after: "build, dev" });
+  assert.ok(v.receipt.changes.every((x) => x.before === undefined));
+  const u = await store.save({ id: c.memory.id, rev: 1, body: "c" }, A, AGENT);
+  const w = receiptView(u.receipt) as typeof v;
+  assert.deepEqual(w.receipt.changes, [{ label: "正文", before: "b", after: "c" }]);
+});
+
+test("开场带入：只带主人设了的，先项目后非项目，别的项目的不带；一条没设就不带", async () => {
+  const { store } = setup();
+  assert.equal(autoloadFor(store, A), undefined);
+  const g = await store.save({ kind: "user", title: "主人用中文", body: "回复用中文" }, A, AGENT);
+  const p = await store.save({ title: "用 pnpm", body: "装依赖用 pnpm" }, A, AGENT);
+  const other = await store.save({ title: "B 的", body: "b" }, B, AGENT);
+  await store.save({ title: "没设带入", body: "b" }, A, AGENT);
+  for (const m of [g.memory, p.memory, other.memory])
+    store.memories.set(m.id, { ...m, autoload: true });
+  const got = autoloadFor(store, A);
+  assert.deepEqual(got?.items.map((i) => i.title), ["用 pnpm", "主人用中文"]);
+  assert.match(got?.text ?? "", /This project has 2 memories and there are 1 general ones/);
+  assert.doesNotMatch(got?.text ?? "", /B 的/);
+  assert.doesNotMatch(got?.text ?? "", /没设带入/);
+});
+
+test("写频：同一个对话一分钟超过 20 次就拒", async () => {
+  const { store } = setup();
+  for (let i = 0; i < 20; i++) await store.save({ title: `t${i}`, body: "b" }, A, AGENT);
+  await assert.rejects(store.save({ title: "t21", body: "b" }, A, AGENT), /Too many/);
+  await store.save({ title: "主人写", body: "b" }, A, { by: "owner" });
+});
