@@ -22,7 +22,7 @@
 | --- | --- | --- |
 | `list` | — | `{ items, projects, tags, limits }`：所有条目的索引行（含 status、project、projectName、autoload、share、by、useCount、lastUsedAt） |
 | `detail` | `{ id }` | `{ memory, links, backlinks, versions }` |
-| `search` | `{ query, project? }` | `{ total, hits, tags }` |
+| `search` | `{ query }` | `{ hits: [{ id, score }] }`：所有项目、已归档的都搜，按得分排；项目、标签、种类、状态的筛选由页面在 `list` 上做 |
 | `create` | `{ kind, title, hook?, body, tags?, links?, scope: { type: "general" } \| { type: "project", project, name? }, autoload?, share? }` | `{ memory }` |
 | `patch` | `{ id, 上面任意字段 }` | `{ memory, budget? }`：打开带入时回 `{ used, limit }`，超了页面当场提示 |
 | `setStatus` | `{ id, status: "active" \| "archived" }` | `{ memory }` |

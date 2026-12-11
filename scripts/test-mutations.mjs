@@ -16,6 +16,7 @@ const mutations = [
   ["页面不重发", "ui/rpc.ts", "const retry = setInterval(() => void send(), retryMs);", "const retry = setInterval(() => {}, retryMs);"],
   ["后台不去重", "src/main.ts", "    if (running.has(id)) return;\n", ""],
   ["重发不回", "src/main.ts", "    if (done) return reply(id, done);", "    if (done) return;"],
+  ["主人搜不到别的项目", "src/store.ts", "      const s = this.index.score(m.id, q);\n", "      if (!this.visible(m, { audience: \"owner\" })) continue;\n      const s = this.index.score(m.id, q);\n"],
   ["supersedes 不归档旧的", "src/store.ts", 'if (l.rel !== "supersedes") continue;', "continue;"],
 ];
 let bad = 0;

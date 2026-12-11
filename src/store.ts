@@ -105,6 +105,22 @@ export class MemoryStore {
 
   // ---- 读 ----
 
+  /**
+   * 主人在「记忆」页搜：不按 agent 的可见规则，所有项目、已归档的都搜；
+   * 只回 id 和得分，项目、标签、种类、状态这些筛选由页面在列表上做，和左栏的筛选一致。
+   */
+  rank(query: string, limit = 500): { id: string; score: number }[] {
+    const q = query.trim();
+    if (!q) return [];
+    const now = this.now();
+    const out: { id: string; score: number }[] = [];
+    for (const m of this.memories.values()) {
+      const s = this.index.score(m.id, q);
+      if (s > 0) out.push({ id: m.id, score: s * recencyBoost(m, now) });
+    }
+    return out.sort((a, b) => b.score - a.score).slice(0, limit);
+  }
+
   search(
     input: {
       query?: string;

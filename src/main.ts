@@ -90,16 +90,10 @@ export async function activate(ctx: HostContext): Promise<void> {
     remove: (a) => owner.remove(store, a),
     revert: (a) => owner.revert(store, a),
     renameTag: (a) => owner.renameTag(store, a),
+    // 主人搜：所有项目、已归档的都搜，只回 id 和得分；筛选在页面上和左栏一起做
     search: (a) => {
-      const r = (a ?? {}) as { query?: unknown; project?: unknown };
-      const o: Origin = {
-        audience: "owner",
-        ...(typeof r.project === "string" ? { project: r.project } : {}),
-      };
-      return store.search(
-        { ...(typeof r.query === "string" ? { query: r.query.slice(0, 500) } : {}), limit: 20 },
-        o,
-      );
+      const q = (a as { query?: unknown })?.query;
+      return { hits: store.rank(typeof q === "string" ? q.slice(0, 500) : "") };
     },
     export: () => ({ files: exportFiles(store) }),
     import: (a) => importFiles(store, (a as { files?: unknown })?.files),

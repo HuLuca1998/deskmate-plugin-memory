@@ -182,3 +182,16 @@ test("页面重发同一个请求：新建只做一次，两次都有回音；�
   const list = await h.page("list");
   assert.equal((list.data as { items: unknown[] }).items.length, 1, "只建了一条");
 });
+
+test("主人搜：别的项目的、已归档的也搜得到，只回 id 和得分", async () => {
+  const h = host();
+  await activate(h.ctx as never);
+  const a = (await h.page("create", { kind: "project", title: "发布流程", body: "先合 main", scope: { type: "project", project: "pa", name: "alpha" } })).data as { memory: { id: string } };
+  const b = (await h.page("create", { kind: "project", title: "发布节奏", body: "每周一次", scope: { type: "project", project: "pb" } })).data as { memory: { id: string } };
+  await h.page("create", { kind: "user", title: "无关", body: "别的", scope: { type: "general" } });
+  await h.page("setStatus", { id: b.memory.id, status: "archived" });
+  const r = (await h.page("search", { query: "发布" })).data as { hits: { id: string; score: number }[] };
+  assert.deepEqual(new Set(r.hits.map((x) => x.id)), new Set([a.memory.id, b.memory.id]));
+  assert.ok(r.hits.every((x) => x.score > 0));
+  assert.deepEqual(((await h.page("search", { query: "  " })).data as { hits: unknown[] }).hits, []);
+});
