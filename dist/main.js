@@ -76,27 +76,42 @@ export async function activate(ctx) {
         "renameTag",
         "import"
     ]);
+    const answered = new Map();
+    const running = new Set();
+    const reply = (id, body)=>void ctx.broadcast("memory.res", {
+            id,
+            ...body
+        }).catch(()=>{});
     ctx.onMessage("memory.req", (raw)=>{
         const r = raw ?? {};
-        if (typeof r.id !== "string" || typeof r.op !== "string") return;
-        const fn = ops[r.op];
-        const reply = (body)=>void ctx.broadcast("memory.res", {
-                id: r.id,
-                ...body
-            }).catch(()=>{});
-        if (!fn) return reply({
+        if (typeof r.id !== "string" || r.id.length > 80 || typeof r.op !== "string") return;
+        const id = r.id;
+        const op = r.op;
+        const done = answered.get(id);
+        if (done) return reply(id, done);
+        if (running.has(id)) return;
+        const fn = ops[op];
+        const finish = (body)=>{
+            running.delete(id);
+            answered.set(id, body);
+            if (answered.size > 200) answered.delete(answered.keys().next().value);
+            reply(id, body);
+        };
+        if (!fn) return finish({
             ok: false,
             error: "unknown op"
         });
+        running.add(id);
         Promise.resolve().then(()=>fn(r.args)).then((data)=>{
-            reply({
+            finish({
                 ok: true,
                 data
             });
-            if (mutating.has(r.op)) changed();
-        }, (e)=>reply({
+            if (mutating.has(op)) changed();
+        }, (e)=>finish({
                 ok: false,
                 error: e instanceof Error ? e.message : String(e)
             }));
     });
+    void ctx.broadcast("memory.ready", {}).catch(()=>{});
 }

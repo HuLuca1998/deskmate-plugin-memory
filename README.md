@@ -14,7 +14,9 @@
 ## 「记忆」页和后台怎么说话
 
 页面 `ctx.broadcast("memory.req", { id, op, args })`，后台回 `ctx.broadcast("memory.res", { id, ok, data | error })`；
-任何改动后后台推 `memory.changed`，页面重新取 `list`。
+任何改动后后台推 `memory.changed`，后台（重新）启动好推 `memory.ready`，页面收到都重新取 `list`。
+
+宿主只把广播推给已经订了消息的流，页面刚打开时第一次的回音可能丢：页面没收到回音就每秒用同一个 `id` 重发，后台按 `id` 去重（办过的原样再回，正在办的不理），改动不会做两次。
 
 | op | args | data |
 | --- | --- | --- |

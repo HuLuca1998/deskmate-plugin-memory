@@ -59,7 +59,10 @@ function host() {
     }
     throw new Error("no reply");
   };
-  return { ctx, data, sent, tool, page, receipt: () => receipt, context: () => context };
+  const emit = (topic: string, d: unknown) => {
+    for (const fn of subs.get(topic) ?? []) fn(d);
+  };
+  return { ctx, data, sent, tool, page, emit, receipt: () => receipt, context: () => context };
 }
 
 const origin = { origin: { session: "s1", project: "pa", projectName: "alpha", audience: "owner" } };
@@ -161,4 +164,21 @@ test("导出导入：frontmatter 跟 Claude Code 的写法兼容，批内关联�
   assert.deepEqual(release?.links, [{ to: target?.id, rel: "related" }]);
   assert.equal(release?.body, `看 [[${target?.id}]]`, "正文里的旧 id 换成新的");
   assert.equal([...b.memories.values()].find((m) => m.title === "user-facing-chinese")?.hook, "回复用中文");
+});
+
+test("页面重发同一个请求：新建只做一次，两次都有回音；启动好了推 memory.ready", async () => {
+  const h = host();
+  await activate(h.ctx as never);
+  assert.ok(h.sent.some((s) => s.topic === "memory.ready"));
+  const req = { id: "dup1", op: "create", args: { kind: "user", title: "t", body: "b", scope: { type: "general" } } };
+  h.emit("memory.req", req);
+  h.emit("memory.req", req); // 还在办：不理
+  for (let k = 0; k < 10; k++) await tick();
+  h.emit("memory.req", req); // 办完了：原样再回
+  for (let k = 0; k < 10; k++) await tick();
+  const res = h.sent.filter((s) => s.topic === "memory.res" && (s.data as { id: string }).id === "dup1");
+  assert.equal(res.length, 2);
+  assert.ok(res.every((r) => (r.data as { ok: boolean }).ok));
+  const list = await h.page("list");
+  assert.equal((list.data as { items: unknown[] }).items.length, 1, "只建了一条");
 });

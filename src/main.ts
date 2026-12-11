@@ -106,21 +106,38 @@ export async function activate(ctx: HostContext): Promise<void> {
   };
   const mutating = new Set(["create", "patch", "setStatus", "remove", "revert", "renameTag", "import"]);
 
+  // 页面没收到回音会用同一个 id 重发：办过的原样再回，正在办的不理，改动不会做两次
+  const answered = new Map<string, Record<string, unknown>>();
+  const running = new Set<string>();
+  const reply = (id: string, body: Record<string, unknown>) =>
+    void ctx.broadcast("memory.res", { id, ...body }).catch(() => {});
+
   ctx.onMessage("memory.req", (raw) => {
     const r = (raw ?? {}) as { id?: unknown; op?: unknown; args?: unknown };
-    if (typeof r.id !== "string" || typeof r.op !== "string") return;
-    const fn = ops[r.op];
-    const reply = (body: Record<string, unknown>) =>
-      void ctx.broadcast("memory.res", { id: r.id, ...body }).catch(() => {});
-    if (!fn) return reply({ ok: false, error: "unknown op" });
+    if (typeof r.id !== "string" || r.id.length > 80 || typeof r.op !== "string") return;
+    const id = r.id;
+    const op = r.op;
+    const done = answered.get(id);
+    if (done) return reply(id, done);
+    if (running.has(id)) return;
+    const fn = ops[op];
+    const finish = (body: Record<string, unknown>) => {
+      running.delete(id);
+      answered.set(id, body);
+      if (answered.size > 200) answered.delete(answered.keys().next().value as string);
+      reply(id, body);
+    };
+    if (!fn) return finish({ ok: false, error: "unknown op" });
+    running.add(id);
     Promise.resolve()
       .then(() => fn(r.args))
       .then(
         (data) => {
-          reply({ ok: true, data });
-          if (mutating.has(r.op as string)) changed();
+          finish({ ok: true, data });
+          if (mutating.has(op)) changed();
         },
-        (e: unknown) => reply({ ok: false, error: e instanceof Error ? e.message : String(e) }),
+        (e: unknown) => finish({ ok: false, error: e instanceof Error ? e.message : String(e) }),
       );
   });
+  void ctx.broadcast("memory.ready", {}).catch(() => {});
 }

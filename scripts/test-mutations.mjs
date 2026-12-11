@@ -2,7 +2,7 @@ import fs from "node:fs";
 import { spawnSync } from "node:child_process";
 
 /** 变异验证：每次改坏一处，对应的测试必须失败；无论结果都还原源码 */
-const run = () => spawnSync(process.execPath, ["--test", "src/*.test.ts"], { encoding: "utf8" });
+const run = () => spawnSync(process.execPath, ["--test", "src/*.test.ts", "ui/*.test.ts"], { encoding: "utf8" });
 if (run().status !== 0) throw new Error("基础测试没过，不做变异");
 const mutations = [
   ["别的项目也读得到", "src/store.ts", 'return m.scope.type === "general" || m.scope.project === o.project;', "return true;"],
@@ -13,6 +13,9 @@ const mutations = [
   ["同事能写", "src/tools.ts", '  if (o.audience === "peer")\n    throw', '  if (false)\n    throw'],
   ["导入不换旧 id", "src/io.ts", "return to ? `[[${to}]]` : all;", "return all;"],
   ["不限写频", "src/store.ts", "if (recent.length >= LIMITS.writesPerMinute)", "if (false)"],
+  ["页面不重发", "ui/rpc.ts", "const retry = setInterval(() => void send(), retryMs);", "const retry = setInterval(() => {}, retryMs);"],
+  ["后台不去重", "src/main.ts", "    if (running.has(id)) return;\n", ""],
+  ["重发不回", "src/main.ts", "    if (done) return reply(id, done);", "    if (done) return;"],
   ["supersedes 不归档旧的", "src/store.ts", 'if (l.rel !== "supersedes") continue;', "continue;"],
 ];
 let bad = 0;

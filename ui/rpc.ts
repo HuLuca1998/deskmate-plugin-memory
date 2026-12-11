@@ -75,30 +75,51 @@ export class MemoryClient {
     }
   }
 
-  call<T>(op: string, args?: unknown, timeoutMs = 15_000): Promise<T> {
+  /**
+   * 发请求，没回音就每秒重发同一个 id，直到回来或超时。
+   * 页面刚打开时自己的消息订阅还没生效，第一次的回音会被宿主丢掉（只推给已订 message 的流）；
+   * 后台按 id 去重，办过的原样再回一次，所以新建这类改动重发也不会做两次。
+   */
+  call<T>(op: string, args?: unknown, timeoutMs = 15_000, retryMs = 1_000): Promise<T> {
     const id = `req-${++this.seq}-${Date.now().toString(36)}`;
+    const body = { id, op, ...(args !== undefined ? { args } : {}) };
     return new Promise<T>((resolve, reject) => {
+      const send = () =>
+        this.ctx.broadcast("memory.req", body).catch((err: unknown) => {
+          const cur = this.pending.get(id);
+          if (!cur) return;
+          this.pending.delete(id);
+          clearTimeout(cur.timer);
+          clearInterval(retry);
+          cur.reject(err instanceof Error ? err : new Error(String(err)));
+        });
+      const retry = setInterval(() => void send(), retryMs);
       const timer = setTimeout(() => {
         this.pending.delete(id);
+        clearInterval(retry);
         reject(new Error("后台没有及时回应，请稍后重试"));
       }, timeoutMs);
       this.pending.set(id, {
-        resolve: (d) => resolve(d as T),
-        reject,
+        resolve: (d) => {
+          clearInterval(retry);
+          resolve(d as T);
+        },
+        reject: (e) => {
+          clearInterval(retry);
+          reject(e);
+        },
         timer,
       });
-      this.ctx.broadcast("memory.req", { id, op, ...(args !== undefined ? { args } : {}) }).catch((err: unknown) => {
-        const cur = this.pending.get(id);
-        if (!cur) return;
-        this.pending.delete(id);
-        clearTimeout(cur.timer);
-        cur.reject(err instanceof Error ? err : new Error(String(err)));
-      });
+      void send();
     });
   }
 
   onChanged(fn: () => void): () => void {
-    return this.ctx.onMessage("memory.changed", () => fn());
+    // memory.ready：后台（重新）启动好了，和改动一样重读
+    const offs = ["memory.changed", "memory.ready"].map((t) => this.ctx.onMessage(t, () => fn()));
+    return () => {
+      for (const off of offs) off();
+    };
   }
 
   list(): Promise<ListResponse> {
