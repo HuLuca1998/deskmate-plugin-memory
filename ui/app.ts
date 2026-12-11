@@ -37,6 +37,8 @@ const fileInput = document.getElementById("import-file-input") as HTMLInputEleme
 const state = createInitialState();
 
 let client: MemoryClient | null = null;
+let offChanged: (() => void) | undefined;
+let offTheme: (() => void) | undefined;
 let changedTimer: ReturnType<typeof setTimeout> | undefined;
 let eventsBound = false;
 
@@ -266,12 +268,13 @@ async function boot(): Promise<void> {
 
   try {
     const ctx = (await connect()) as PageContext;
-    applyTheme(ctx.theme?.());
-    ctx.onTheme?.(applyTheme);
+    offTheme?.();
+    applyTheme(ctx.theme());
+    offTheme = ctx.onTheme(applyTheme);
 
-    client?.dispose();
+    offChanged?.();
     client = new MemoryClient(ctx);
-    client.onChanged(() => {
+    offChanged = client.onChanged(() => {
       clearTimeout(changedTimer);
       changedTimer = setTimeout(async () => {
         await actions.loadList(false);

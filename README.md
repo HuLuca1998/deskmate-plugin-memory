@@ -9,16 +9,14 @@
 - **护栏**：标题 ≤ 40 字、摘要 ≤ 120、正文 ≤ 1500，超了直接拒不截断；像密钥的拒；agent 改不了主人写的；同一个对话一分钟最多写 20 次。
 - **存储**：`ctx.data`（申请 16 MB），一条一个键：`m.<id>` 本体、`h.<id>` 最近 5 版、`r.<回执号>` 最近 200 张回执。检索在内存里做（拉丁按词、汉字按两字，BM25 简化版）。
 
-需要 Deskmate 插件接口 1.11（`engines.deskmate: ^1.11`）。
+需要 Deskmate 插件接口 2.0（`engines.deskmate: ^2.0`）。清单声明工具、开场带入、免问工具和数据配额。
 
 ## 「记忆」页和后台怎么说话
 
-页面 `ctx.broadcast("memory.req", { id, op, args })`，后台回 `ctx.broadcast("memory.res", { id, ok, data | error })`；
-任何改动后后台推 `memory.changed`，后台（重新）启动好推 `memory.ready`，页面收到都重新取 `list`。
+页面在 sandbox iframe 中用 `ctx.call("memory.<方法>", params)` 调用 Node 后台。后台用 `ctx.handle` 登记方法，直接返回结果，失败时抛出错误。
+改动后后台广播 `memory.changed`，后台（重新）启动后广播 `memory.ready`。页面收到任一通知会重新调用 `memory.list`。
 
-宿主只把广播推给已经订了消息的流，页面刚打开时第一次的回音可能丢：页面没收到回音就每秒用同一个 `id` 重发，后台按 `id` 去重（办过的原样再回，正在办的不理），改动不会做两次。
-
-| op | args | data |
+| 方法（前缀 `memory.`） | 参数 | 返回 |
 | --- | --- | --- |
 | `list` | — | `{ items, projects, tags, limits }`：所有条目的索引行（含 status、project、projectName、autoload、share、by、useCount、lastUsedAt） |
 | `detail` | `{ id }` | `{ memory, links, backlinks, versions }` |
@@ -32,7 +30,7 @@
 | `export` | — | `{ files: [{ name, content }] }`：一条一个 Markdown，frontmatter 和 Claude Code 自动记忆兼容 |
 | `import` | `{ files: [{ name, content }] }` | `{ imported, skipped }` |
 
-错误信息 `error` 是给主人看的中文（页面来的请求）或英文（agent 的工具）。
+页面调用被拒绝时会显示后台抛出的错误信息。
 
 ## 开发
 

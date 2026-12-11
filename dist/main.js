@@ -18,7 +18,7 @@ export async function activate(ctx) {
             }
         }));
     await ctx.tools.register(tools);
-    ctx.receipts?.handle(async ({ action, receipt })=>{
+    ctx.receipts.handle(async ({ action, receipt })=>{
         try {
             await store.undo(receipt, action);
         } catch (e) {
@@ -26,7 +26,7 @@ export async function activate(ctx) {
         }
         changed();
     });
-    ctx.context?.provide((req)=>{
+    ctx.context.provide((req)=>{
         agents.set(req.session, req.agent);
         const o = {
             session: req.session,
@@ -39,7 +39,10 @@ export async function activate(ctx) {
         return autoloadFor(store, o);
     });
     const ops = {
-        list: ()=>owner.list(store),
+        list: (a)=>{
+            if (a != null) throw new InputError("列表不接受参数");
+            return owner.list(store);
+        },
         detail: (a)=>owner.detail(store, a?.id),
         create: (a)=>owner.create(store, a),
         patch: (a)=>owner.patch(store, a),
@@ -49,13 +52,17 @@ export async function activate(ctx) {
         renameTag: (a)=>owner.renameTag(store, a),
         search: (a)=>{
             const q = a?.query;
+            if (typeof q !== "string") throw new InputError("搜索词不对");
             return {
-                hits: store.rank(typeof q === "string" ? q.slice(0, 500) : "")
+                hits: store.rank(q.slice(0, 500))
             };
         },
-        export: ()=>({
+        export: (a)=>{
+            if (a != null) throw new InputError("导出不接受参数");
+            return {
                 files: exportFiles(store)
-            }),
+            };
+        },
         import: (a)=>importFiles(store, a?.files)
     };
     const mutating = new Set([
@@ -67,42 +74,12 @@ export async function activate(ctx) {
         "renameTag",
         "import"
     ]);
-    const answered = new Map();
-    const running = new Set();
-    const reply = (id, body)=>void ctx.broadcast("memory.res", {
-            id,
-            ...body
-        }).catch(()=>{});
-    ctx.onMessage("memory.req", (raw)=>{
-        const r = raw ?? {};
-        if (typeof r.id !== "string" || r.id.length > 80 || typeof r.op !== "string") return;
-        const id = r.id;
-        const op = r.op;
-        const done = answered.get(id);
-        if (done) return reply(id, done);
-        if (running.has(id)) return;
-        const fn = ops[op];
-        const finish = (body)=>{
-            running.delete(id);
-            answered.set(id, body);
-            if (answered.size > 200) answered.delete(answered.keys().next().value);
-            reply(id, body);
-        };
-        if (!fn) return finish({
-            ok: false,
-            error: "unknown op"
-        });
-        running.add(id);
-        Promise.resolve().then(()=>fn(r.args)).then((data)=>{
-            finish({
-                ok: true,
-                data
-            });
+    for (const [op, fn] of Object.entries(ops)){
+        ctx.handle(`memory.${op}`, async (params)=>{
+            const result = await fn(params);
             if (mutating.has(op)) changed();
-        }, (e)=>finish({
-                ok: false,
-                error: e instanceof Error ? e.message : String(e)
-            }));
-    });
+            return result;
+        });
+    }
     void ctx.broadcast("memory.ready", {}).catch(()=>{});
 }

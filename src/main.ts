@@ -7,26 +7,25 @@ import type { Origin } from "./types.ts";
 import { InputError } from "./validate.ts";
 
 /**
- * 记忆插件的后台（Deskmate 沙箱宿主页面加载，调 activate；adr-027）：
+ * 记忆插件的后台（Deskmate Node runner 调 activate；adr-027）：
  * - 启动时读全量建索引；四个工具经 ctx.tools 交给 agent（清单里 freeTools 免问）；
  * - ctx.receipts.handle 接主人在对话里点的撤回、恢复；
  * - ctx.context.provide 在对话第一轮给开场带入；
- * - 「记忆」页经 broadcast("memory.req") 发请求，后台回 broadcast("memory.res")，改了推 "memory.changed"。
+ * - 「记忆」页经 ctx.call 调后台登记的方法，改了推 "memory.changed"。
  */
 
 interface HostContext {
-  api?: { version: string };
   broadcast(topic: string, data: unknown): Promise<void>;
-  onMessage(topic: string, fn: (data: unknown) => void): () => void;
+  handle(method: string, fn: (params: unknown) => unknown): () => boolean;
   data: {
     get(): Promise<Record<string, unknown>>;
     write(key: string, value: unknown): Promise<void>;
   };
   tools: { register(tools: ToolSpec[]): Promise<void> };
-  receipts?: {
+  receipts: {
     handle(fn: (req: { action: "undo" | "redo"; receipt: string }) => unknown): () => void;
   };
-  context?: {
+  context: {
     provide(
       fn: (req: {
         session: string;
@@ -60,7 +59,7 @@ export async function activate(ctx: HostContext): Promise<void> {
   );
   await ctx.tools.register(tools);
 
-  ctx.receipts?.handle(async ({ action, receipt }) => {
+  ctx.receipts.handle(async ({ action, receipt }) => {
     try {
       await store.undo(receipt, action);
     } catch (e) {
@@ -70,7 +69,7 @@ export async function activate(ctx: HostContext): Promise<void> {
     changed();
   });
 
-  ctx.context?.provide((req) => {
+  ctx.context.provide((req) => {
     agents.set(req.session, req.agent);
     const o: Origin = {
       session: req.session,
@@ -82,7 +81,10 @@ export async function activate(ctx: HostContext): Promise<void> {
   });
 
   const ops: Record<string, Handler> = {
-    list: () => owner.list(store),
+    list: (a) => {
+      if (a != null) throw new InputError("列表不接受参数");
+      return owner.list(store);
+    },
     detail: (a) => owner.detail(store, (a as { id?: unknown })?.id),
     create: (a) => owner.create(store, a),
     patch: (a) => owner.patch(store, a),
@@ -93,45 +95,23 @@ export async function activate(ctx: HostContext): Promise<void> {
     // 主人搜：所有项目、已归档的都搜，只回 id 和得分；筛选在页面上和左栏一起做
     search: (a) => {
       const q = (a as { query?: unknown })?.query;
-      return { hits: store.rank(typeof q === "string" ? q.slice(0, 500) : "") };
+      if (typeof q !== "string") throw new InputError("搜索词不对");
+      return { hits: store.rank(q.slice(0, 500)) };
     },
-    export: () => ({ files: exportFiles(store) }),
+    export: (a) => {
+      if (a != null) throw new InputError("导出不接受参数");
+      return { files: exportFiles(store) };
+    },
     import: (a) => importFiles(store, (a as { files?: unknown })?.files),
   };
   const mutating = new Set(["create", "patch", "setStatus", "remove", "revert", "renameTag", "import"]);
 
-  // 页面没收到回音会用同一个 id 重发：办过的原样再回，正在办的不理，改动不会做两次
-  const answered = new Map<string, Record<string, unknown>>();
-  const running = new Set<string>();
-  const reply = (id: string, body: Record<string, unknown>) =>
-    void ctx.broadcast("memory.res", { id, ...body }).catch(() => {});
-
-  ctx.onMessage("memory.req", (raw) => {
-    const r = (raw ?? {}) as { id?: unknown; op?: unknown; args?: unknown };
-    if (typeof r.id !== "string" || r.id.length > 80 || typeof r.op !== "string") return;
-    const id = r.id;
-    const op = r.op;
-    const done = answered.get(id);
-    if (done) return reply(id, done);
-    if (running.has(id)) return;
-    const fn = ops[op];
-    const finish = (body: Record<string, unknown>) => {
-      running.delete(id);
-      answered.set(id, body);
-      if (answered.size > 200) answered.delete(answered.keys().next().value as string);
-      reply(id, body);
-    };
-    if (!fn) return finish({ ok: false, error: "unknown op" });
-    running.add(id);
-    Promise.resolve()
-      .then(() => fn(r.args))
-      .then(
-        (data) => {
-          finish({ ok: true, data });
-          if (mutating.has(op)) changed();
-        },
-        (e: unknown) => finish({ ok: false, error: e instanceof Error ? e.message : String(e) }),
-      );
-  });
+  for (const [op, fn] of Object.entries(ops)) {
+    ctx.handle(`memory.${op}`, async (params) => {
+      const result = await fn(params);
+      if (mutating.has(op)) changed();
+      return result;
+    });
+  }
   void ctx.broadcast("memory.ready", {}).catch(() => {});
 }

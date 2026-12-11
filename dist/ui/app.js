@@ -11,6 +11,8 @@ const appEl = document.getElementById("app");
 const fileInput = document.getElementById("import-file-input");
 const state = createInitialState();
 let client = null;
+let offChanged;
+let offTheme;
 let changedTimer;
 let eventsBound = false;
 const slot = (name)=>appEl.querySelector(`[data-slot="${name}"]`);
@@ -211,11 +213,12 @@ async function boot() {
     renderDetail();
     try {
         const ctx = await connect();
-        applyTheme(ctx.theme?.());
-        ctx.onTheme?.(applyTheme);
-        client?.dispose();
+        offTheme?.();
+        applyTheme(ctx.theme());
+        offTheme = ctx.onTheme(applyTheme);
+        offChanged?.();
         client = new MemoryClient(ctx);
-        client.onChanged(()=>{
+        offChanged = client.onChanged(()=>{
             clearTimeout(changedTimer);
             changedTimer = setTimeout(async ()=>{
                 await actions.loadList(false);

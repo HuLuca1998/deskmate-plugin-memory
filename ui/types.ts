@@ -193,12 +193,8 @@ export interface HostTheme {
 
 /** 宿主通过 /__deskmate/sdk.js 的 connect() 提供的最小页面上下文 */
 export interface PageContext {
-  broadcast(topic: string, data: unknown): Promise<void>;
+  call<T = unknown>(method: string, params?: unknown): Promise<T>;
   onMessage(topic: string, fn: (data: unknown) => void): () => void;
-  theme?(): HostTheme | undefined;
-  onTheme?(fn: (theme: HostTheme) => void): () => void;
-  ui?: {
-    visible?(): boolean;
-    onVisibility?(fn: (visible: boolean) => void): () => void;
-  };
+  theme(): HostTheme | undefined;
+  onTheme(fn: (theme: HostTheme) => void): () => void;
 }

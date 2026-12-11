@@ -1,16 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { setImmediate as tick } from "node:timers/promises";
 import { exportFiles, importFiles, parseFile } from "./io.ts";
 import { activate } from "./main.ts";
 import * as owner from "./owner.ts";
 import { MemoryStore } from "./store.ts";
 import type { ToolSpec } from "./tools.ts";
 
-/** 假宿主：data 在内存里，broadcast 回给订了这个主题的 */
+/** 假宿主：data 在内存里，记录 handle 登记和主动广播 */
 function host() {
   const data: Record<string, unknown> = {};
-  const subs = new Map<string, ((d: unknown) => void)[]>();
+  const handlers = new Map<string, (params: unknown) => unknown>();
   const sent: { topic: string; data: unknown }[] = [];
   let tools: ToolSpec[] = [];
   let receipt: ((r: { action: "undo" | "redo"; receipt: string }) => unknown) | undefined;
@@ -19,9 +18,9 @@ function host() {
     broadcast: async (topic: string, d: unknown) => {
       sent.push({ topic, data: d });
     },
-    onMessage: (topic: string, fn: (d: unknown) => void) => {
-      subs.set(topic, [...(subs.get(topic) ?? []), fn]);
-      return () => {};
+    handle: (method: string, fn: (params: unknown) => unknown) => {
+      handlers.set(method, fn);
+      return () => handlers.delete(method);
     },
     data: {
       get: async () => structuredClone(data),
@@ -50,19 +49,11 @@ function host() {
   };
   const tool = (name: string) => tools.find((t) => t.name === name);
   const page = async (op: string, args?: unknown) => {
-    const id = `q${sent.length}`;
-    for (const fn of subs.get("memory.req") ?? []) fn({ id, op, args });
-    for (let i = 0; i < 20; i++) {
-      await tick();
-      const res = sent.find((s) => s.topic === "memory.res" && (s.data as { id: string }).id === id);
-      if (res) return res.data as { ok: boolean; data?: unknown; error?: string };
-    }
-    throw new Error("no reply");
+    const handler = handlers.get(`memory.${op}`);
+    assert.ok(handler, `missing memory.${op}`);
+    return handler(args ?? null);
   };
-  const emit = (topic: string, d: unknown) => {
-    for (const fn of subs.get(topic) ?? []) fn(d);
-  };
-  return { ctx, data, sent, tool, page, emit, receipt: () => receipt, context: () => context };
+  return { ctx, data, sent, tool, page, receipt: () => receipt, context: () => context };
 }
 
 const origin = { origin: { session: "s1", project: "pa", projectName: "alpha", audience: "owner" } };
@@ -96,8 +87,7 @@ test("后台：四个工具、写入带回执视图；撤回经 receipts；开�
   await h.receipt()?.({ action: "redo", receipt: saved.view.receipt.id });
 
   const set = await h.page("patch", { id, autoload: true });
-  assert.equal(set.ok, true);
-  assert.deepEqual((set.data as { budget?: { limit: number } }).budget?.limit, 4000);
+  assert.deepEqual((set as { budget?: { limit: number } }).budget?.limit, 4000);
   const got = ctxFn?.({ session: "s9", project: "pa", agent: "agy", audience: "owner" }) as { items: { id: string }[] };
   assert.deepEqual(got.items.map((i) => i.id), [id]);
   assert.equal(
@@ -106,9 +96,8 @@ test("后台：四个工具、写入带回执视图；撤回经 receipts；开�
     "别的项目不带",
   );
   const list = await h.page("list");
-  assert.equal((list.data as { items: unknown[] }).items.length, 1);
-  assert.equal((await h.page("nope")).ok, false);
-  assert.match((await h.page("remove", { id })).error ?? "", /先归档/);
+  assert.equal((list as { items: unknown[] }).items.length, 1);
+  await assert.rejects(h.page("remove", { id }), /先归档/);
 });
 
 test("同事来问：只读，写的工具拒掉", async () => {
@@ -166,32 +155,58 @@ test("导出导入：frontmatter 跟 Claude Code 的写法兼容，批内关联�
   assert.equal([...b.memories.values()].find((m) => m.title === "user-facing-chinese")?.hook, "回复用中文");
 });
 
-test("页面重发同一个请求：新建只做一次，两次都有回音；启动好了推 memory.ready", async () => {
-  const h = host();
-  await activate(h.ctx as never);
-  assert.ok(h.sent.some((s) => s.topic === "memory.ready"));
-  const req = { id: "dup1", op: "create", args: { kind: "user", title: "t", body: "b", scope: { type: "general" } } };
-  h.emit("memory.req", req);
-  h.emit("memory.req", req); // 还在办：不理
-  for (let k = 0; k < 10; k++) await tick();
-  h.emit("memory.req", req); // 办完了：原样再回
-  for (let k = 0; k < 10; k++) await tick();
-  const res = h.sent.filter((s) => s.topic === "memory.res" && (s.data as { id: string }).id === "dup1");
-  assert.equal(res.length, 2);
-  assert.ok(res.every((r) => (r.data as { ok: boolean }).ok));
-  const list = await h.page("list");
-  assert.equal((list.data as { items: unknown[] }).items.length, 1, "只建了一条");
-});
-
 test("主人搜：别的项目的、已归档的也搜得到，只回 id 和得分", async () => {
   const h = host();
   await activate(h.ctx as never);
-  const a = (await h.page("create", { kind: "project", title: "发布流程", body: "先合 main", scope: { type: "project", project: "pa", name: "alpha" } })).data as { memory: { id: string } };
-  const b = (await h.page("create", { kind: "project", title: "发布节奏", body: "每周一次", scope: { type: "project", project: "pb" } })).data as { memory: { id: string } };
+  const a = (await h.page("create", { kind: "project", title: "发布流程", body: "先合 main", scope: { type: "project", project: "pa", name: "alpha" } })) as { memory: { id: string } };
+  const b = (await h.page("create", { kind: "project", title: "发布节奏", body: "每周一次", scope: { type: "project", project: "pb" } })) as { memory: { id: string } };
   await h.page("create", { kind: "user", title: "无关", body: "别的", scope: { type: "general" } });
   await h.page("setStatus", { id: b.memory.id, status: "archived" });
-  const r = (await h.page("search", { query: "发布" })).data as { hits: { id: string; score: number }[] };
+  const r = (await h.page("search", { query: "发布" })) as { hits: { id: string; score: number }[] };
   assert.deepEqual(new Set(r.hits.map((x) => x.id)), new Set([a.memory.id, b.memory.id]));
   assert.ok(r.hits.every((x) => x.score > 0));
-  assert.deepEqual(((await h.page("search", { query: "  " })).data as { hits: unknown[] }).hits, []);
+  assert.deepEqual(((await h.page("search", { query: "  " })) as { hits: unknown[] }).hits, []);
+});
+
+test("页面 handle：每个方法直接返回结果或抛错，成功写入才通知页面", async () => {
+  const h = host();
+  await activate(h.ctx as never);
+  assert.deepEqual(h.sent.map((s) => s.topic), ["memory.ready"]);
+
+  const payload = { title: "用 pnpm", body: "初版", tags: ["build"] };
+  const { memory: { id, rev } } = await h.page("create", payload) as { memory: { id: string; rev: number } };
+  const changedCount = () => h.sent.filter((s) => s.topic === "memory.changed").length;
+  assert.equal(changedCount(), 1);
+
+  const cases = [
+    ["list", { surplus: true }, /列表不接受参数/],
+    ["detail", { id: "m-000000" }, /没有这条记忆/],
+    ["create", { ...payload, scope: { type: "unknown" } }, /范围不对/],
+    ["patch", { id, title: "" }, /标题不能为空/],
+    ["setStatus", { id: "m-000000", status: "archived" }, /没有这条记忆/],
+    ["remove", { id }, /先归档/],
+    ["revert", { id, rev: -1 }, /没有这一版/],
+    ["renameTag", { from: "build", to: "" }, /标签不能为空/],
+    ["search", { query: 7 }, /搜索词不对/],
+    ["export", { surplus: true }, /导出不接受参数/],
+    ["import", { files: null }, /文件不对/],
+  ] as const;
+  for (const [op, args, error] of cases) {
+    await assert.rejects(h.page(op, args), error, op);
+  }
+  assert.equal(changedCount(), 1);
+
+  assert.equal((await h.page("list") as { items: unknown[] }).items.length, 1);
+  assert.equal((await h.page("detail", { id }) as { memory: { body: string } }).memory.body, "初版");
+  assert.equal((await h.page("patch", { id, body: "新版" }) as { memory: { body: string } }).memory.body, "新版");
+  assert.equal((await h.page("revert", { id, rev }) as { memory: { body: string } }).memory.body, "初版");
+  assert.deepEqual(await h.page("renameTag", { from: "build", to: "tooling" }), { changed: 1 });
+  assert.equal((await h.page("search", { query: "pnpm" }) as { hits: { id: string }[] }).hits[0]?.id, id);
+  const { files } = await h.page("export") as { files: { name: string; content: string }[] };
+  assert.equal(files.length, 1);
+  assert.match(files[0]?.content ?? "", /初版/);
+  assert.deepEqual(await h.page("import", { files }), { imported: 1, skipped: [] });
+  assert.equal((await h.page("setStatus", { id, status: "archived" }) as { memory: { status: string } }).memory.status, "archived");
+  assert.deepEqual(await h.page("remove", { id }), { removed: id });
+  assert.equal(changedCount(), 7);
 });

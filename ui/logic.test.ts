@@ -380,23 +380,14 @@ test("MemoryClient RPC：回环请求、新 search 协议、错误透传、memor
     for (const fn of listeners.get(topic) ?? []) fn(data);
   };
   let lastSearchArgs: unknown = null;
-  const mockCtx: PageContext = {
-    async broadcast(topic, data) {
-      if (topic === "memory.req") {
-        const req = data as { id: string; op: string; args?: { fail?: boolean; query?: string } };
-        if (req.op === "search") {
-          lastSearchArgs = req.args;
-          emit("memory.res", {
-            id: req.id,
-            ok: true,
-            data: { hits: [{ id: "m-000001", score: 3.14 }] },
-          });
-        } else if (req.args?.fail) {
-          emit("memory.res", { id: req.id, ok: false, error: "像密钥一样的内容被拦截" });
-        } else {
-          emit("memory.res", { id: req.id, ok: true, data: { echo: req.op } });
-        }
+  const mockCtx: Pick<PageContext, "call" | "onMessage"> = {
+    async call<T>(method: string, args?: unknown): Promise<T> {
+      if (method === "memory.search") {
+        lastSearchArgs = args;
+        return { hits: [{ id: "m-000001", score: 3.14 }] } as T;
       }
+      if ((args as { fail?: boolean })?.fail) throw new Error("像密钥一样的内容被拦截");
+      return { echo: method } as T;
     },
     onMessage(topic, fn) {
       const set = listeners.get(topic) ?? new Set();
@@ -408,7 +399,7 @@ test("MemoryClient RPC：回环请求、新 search 协议、错误透传、memor
 
   const client = new MemoryClient(mockCtx);
   const ok = await client.call<{ echo: string }>("list");
-  assert.equal(ok.echo, "list");
+  assert.equal(ok.echo, "memory.list");
 
   const searchRes = await client.search("正式版");
   assert.deepEqual(lastSearchArgs, { query: "正式版" });
@@ -423,5 +414,4 @@ test("MemoryClient RPC：回环请求、新 search 协议、错误透传、memor
   off();
   emit("memory.changed", {});
   assert.equal(changedCount, 1);
-  client.dispose();
 });
