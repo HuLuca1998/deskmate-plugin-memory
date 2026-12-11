@@ -130,11 +130,8 @@ export class MemoryClient {
     return this.call<DetailResponse>("detail", { id });
   }
 
-  search(query: string, project?: string): Promise<SearchResponse> {
-    return this.call<SearchResponse>("search", {
-      query,
-      ...(project ? { project } : {}),
-    });
+  search(query: string): Promise<SearchResponse> {
+    return this.call<SearchResponse>("search", { query });
   }
 
   create(payload: CreatePayload): Promise<PatchResponse> {

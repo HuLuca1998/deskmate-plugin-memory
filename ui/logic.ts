@@ -1,9 +1,17 @@
 /**
- * 「记忆」页纯逻辑模块：筛选、分组统计、90 天久未用判定、软上限提示、搜索合并、时间格式化、标签与文本工具。
+ * 「记忆」页筛选与搜索纯逻辑：#标签解析、命中高亮、多维度交集筛选、分面计数、项目/标签折叠过滤与排序。
  * 不依赖 DOM，直接由 ui/logic.test.ts 覆盖测试。
  */
 import {
-  type BudgetInfo,
+  computeOrganizeNotice as computeOrganizeNoticeByStatus,
+  esc,
+  isStaleItem,
+  KIND_LABELS,
+  normalizeTag,
+  type OrganizeNotice,
+  projectDisplayName,
+} from "./format.ts";
+import {
   type FilterState,
   KINDS,
   type Kind,
@@ -13,195 +21,299 @@ import {
   type SearchHit,
 } from "./types.ts";
 
-export const STALE_DAYS = 90;
-const DAY_MS = 86_400_000;
+export {
+  charCount,
+  deriveProjects,
+  esc,
+  formatAbsoluteTime,
+  formatBudgetNotice,
+  formatRelativeTime,
+  isStaleItem,
+  KIND_LABELS,
+  KIND_SHORT,
+  normalizeTag,
+  type OrganizeNotice,
+  parseTagInput,
+  projectDisplayName,
+  renderMarkdownPreview,
+  STALE_DAYS,
+} from "./format.ts";
 
-export const KIND_LABELS: Record<Kind, string> = {
-  user: "主人偏好",
-  feedback: "做法纠正",
-  project: "项目约定",
-  reference: "外部参考",
-  person: "同事分工",
-};
+export const PROJECT_COLLAPSE_LIMIT = 6;
+export const TAG_COLLAPSE_LIMIT = 12;
+const CJK_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 
-export const KIND_SHORT: Record<Kind, string> = {
-  user: "偏好",
-  feedback: "纠正",
-  project: "项目",
-  reference: "参考",
-  person: "同事",
-};
-
-/** HTML 文本转义，防 XSS */
-export function esc(s: string): string {
-  return s
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
+export interface ParsedSearchQuery {
+  text: string;
+  tags: string[];
+  terms: string[];
 }
 
-/** 字符数（按码点算，一个汉字和一个字母都是 1，与 src/validate.ts 对齐） */
-export function charCount(s: string): number {
-  return [...s].length;
+/** 从搜索框输入里拆出 #标签 筛选和剩余搜索词 */
+export function parseSearchQuery(raw: string): ParsedSearchQuery {
+  const tags: string[] = [];
+  const stripped = raw.replace(/(^|\s)#([^\s#,，]+)/gu, (full, lead: string, token: string) => {
+    const norm = normalizeTag(token);
+    if (!norm) return full;
+    if (!tags.includes(norm)) tags.push(norm);
+    return lead;
+  });
+  const text = stripped.replace(/\s+/g, " ").trim();
+  const terms = text ? text.split(" ").filter(Boolean) : [];
+  return { text, tags, terms };
 }
 
-/** 标签归一化：小写、去 #、去首尾空白，只留字母、数字、汉字、-、_ */
-export function normalizeTag(raw: string): string {
+/** 从原始搜索串中移除指定的 #标签 片段 */
+export function removeQueryTag(raw: string, tag: string): string {
+  const target = normalizeTag(tag);
+  if (!target) return raw;
   return raw
-    .trim()
-    .replace(/^#+/, "")
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}_-]+/gu, "-")
-    .replace(/^-+|-+$/g, "");
+    .replace(/(^|\s)#([^\s#,，]+)/gu, (full, lead: string, token: string) =>
+      normalizeTag(token) === target ? lead : full,
+    )
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
-/** 拆逗号/空格输入的多个标签并去重 */
-export function parseTagInput(raw: string, existing: string[], maxTags: number, maxLen: number): string[] {
-  const out = [...existing];
-  const parts = raw.split(/[,，\s]+/);
-  for (const part of parts) {
-    const tag = normalizeTag(part);
-    if (!tag || charCount(tag) > maxLen) continue;
-    if (!out.includes(tag) && out.length < maxTags) out.push(tag);
+/** 安全高亮命中词：先算命中区间并合并重叠，再逐段转义包裹 <mark class="hl"> */
+export function highlightText(raw: string, queryText: string): string {
+  const q = queryText.trim();
+  if (!raw || !q) return esc(raw);
+  const terms = [...new Set(q.split(/\s+/).filter(Boolean))];
+  if (terms.length === 0) return esc(raw);
+
+  const lowerRaw = raw.toLowerCase();
+  const spans: [number, number][] = [];
+
+  const collectMatches = (needle: string): boolean => {
+    if (!needle) return false;
+    const lowerNeedle = needle.toLowerCase();
+    let idx = 0;
+    let found = false;
+    while (idx <= lowerRaw.length - lowerNeedle.length) {
+      const hit = lowerRaw.indexOf(lowerNeedle, idx);
+      if (hit === -1) break;
+      spans.push([hit, hit + lowerNeedle.length]);
+      found = true;
+      idx = hit + Math.max(1, lowerNeedle.length);
+    }
+    return found;
+  };
+
+  for (const term of terms) {
+    if (collectMatches(term)) continue;
+    if (CJK_RE.test(term)) {
+      const chars = [...term];
+      let matchedBigram = false;
+      for (let i = 0; i + 1 < chars.length; i++) {
+        if (CJK_RE.test(chars[i]!) && CJK_RE.test(chars[i + 1]!)) {
+          if (collectMatches(`${chars[i]}${chars[i + 1]}`)) matchedBigram = true;
+        }
+      }
+      if (!matchedBigram) {
+        for (const ch of chars) {
+          if (CJK_RE.test(ch)) collectMatches(ch);
+        }
+      }
+    }
+  }
+
+  if (spans.length === 0) return esc(raw);
+  spans.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  const merged: [number, number][] = [spans[0]!];
+  for (let i = 1; i < spans.length; i++) {
+    const cur = spans[i]!;
+    const prev = merged[merged.length - 1]!;
+    if (cur[0] <= prev[1]) prev[1] = Math.max(prev[1], cur[1]);
+    else merged.push([cur[0], cur[1]]);
+  }
+
+  let out = "";
+  let pos = 0;
+  for (const [start, end] of merged) {
+    if (start > pos) out += esc(raw.slice(pos, start));
+    out += `<mark class="hl">${esc(raw.slice(start, end))}</mark>`;
+    pos = end;
+  }
+  if (pos < raw.length) out += esc(raw.slice(pos));
+  return out;
+}
+
+/** 合并左栏已选标签与搜索框 #标签 */
+export function effectiveTags(filter: FilterState, queryTags: string[] = []): string[] {
+  const out: string[] = [];
+  for (const t of filter.tags) {
+    if (!out.includes(t)) out.push(t);
+  }
+  for (const t of queryTags) {
+    if (!out.includes(t)) out.push(t);
   }
   return out;
 }
 
-/** 判定一条活跃记忆是否已 90 天没用过（无 lastUsedAt 时回退到 updatedAt / createdAt） */
-export function isStaleItem(item: MemoryListItem, nowMs = Date.now()): boolean {
-  if (item.status !== "active") return false;
-  const ref = item.lastUsedAt ?? item.updatedAt ?? item.createdAt;
-  const ts = Date.parse(ref);
-  if (!Number.isFinite(ts)) return false;
-  return nowMs - ts >= STALE_DAYS * DAY_MS;
+/** 本地兜底匹配（后端 search 还没回来时的轻量过滤） */
+export function matchesSearchLocal(item: MemoryListItem, queryText: string): boolean {
+  const terms = queryText.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (terms.length === 0) return true;
+  const hay = [item.title, item.hook, item.id, item.projectName ?? "", item.project ?? "", ...item.tags]
+    .join(" ")
+    .toLowerCase();
+  return terms.every((t) => hay.includes(t));
 }
 
-/** 合并后台返回的 projects 与 items 中出现的所有项目（包括只有归档条目的项目），按条数降序 */
-export function deriveProjects(
+function searchPool(
   items: MemoryListItem[],
-  reported: ProjectSummary[] = [],
-): ProjectSummary[] {
-  const map = new Map<string, ProjectSummary>();
-  for (const p of reported) {
-    map.set(p.id, { id: p.id, ...(p.name ? { name: p.name } : {}), count: 0 });
-  }
-  for (const item of items) {
-    if (item.scope !== "project" || !item.project) continue;
-    const prev = map.get(item.project) ?? {
-      id: item.project,
-      ...(item.projectName ? { name: item.projectName } : {}),
-      count: 0,
-    };
-    if (!prev.name && item.projectName) prev.name = item.projectName;
-    if (item.status === "active") prev.count++;
-    map.set(item.project, prev);
-  }
-  return [...map.values()].sort(
-    (a, b) => b.count - a.count || (a.name ?? a.id).localeCompare(b.name ?? b.id),
-  );
-}
-
-/** 左侧栏各维度的实时统计 */
-export interface SidebarCounts {
-  allActive: number;
-  generalActive: number;
-  archived: number;
-  stale: number;
-  byKind: Record<Kind, number>;
-  bySource: { owner: number; agent: number };
-  peerActive: number;
-  tags: { tag: string; count: number }[];
-}
-
-export function computeCounts(items: MemoryListItem[], nowMs = Date.now()): SidebarCounts {
-  const byKind: Record<Kind, number> = {
-    user: 0,
-    feedback: 0,
-    project: 0,
-    reference: 0,
-    person: 0,
-  };
-  const bySource = { owner: 0, agent: 0 };
-  const tagMap = new Map<string, number>();
-  let allActive = 0;
-  let generalActive = 0;
-  let archived = 0;
-  let stale = 0;
-  let peerActive = 0;
-
-  for (const item of items) {
-    if (item.status === "archived") {
-      archived++;
-      continue;
-    }
-    allActive++;
-    if (item.scope === "general") generalActive++;
-    if (isStaleItem(item, nowMs)) stale++;
-    if (item.share === "peer") peerActive++;
-    byKind[item.kind]++;
-    if (item.by === "owner") bySource.owner++;
-    else bySource.agent++;
-    for (const t of item.tags) tagMap.set(t, (tagMap.get(t) ?? 0) + 1);
-  }
-
-  const tags = [...tagMap.entries()]
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .map(([tag, count]) => ({ tag, count }));
-
-  return {
-    allActive,
-    generalActive,
-    archived,
-    stale,
-    byKind,
-    bySource,
-    peerActive,
-    tags,
-  };
-}
-
-/** 按筛选条件过滤条目 */
-export function filterItems(
-  items: MemoryListItem[],
-  filter: FilterState,
-  nowMs = Date.now(),
+  queryText: string,
+  searchHits: SearchHit[] | null,
 ): MemoryListItem[] {
-  return items.filter((item) => {
+  if (!queryText) return items;
+  if (searchHits !== null) {
+    const ids = new Set(searchHits.map((h) => h.id));
+    return items.filter((item) => ids.has(item.id));
+  }
+  return items.filter((item) => matchesSearchLocal(item, queryText));
+}
+
+type Dim = "scope" | "status" | "kind" | "source" | "peerOnly" | "tags";
+
+function matchesFilter(
+  item: MemoryListItem,
+  filter: FilterState,
+  tags: string[],
+  nowMs: number,
+  skip?: Dim,
+): boolean {
+  if (skip !== "status") {
     if (filter.status === "archived") {
       if (item.status !== "archived") return false;
     } else if (filter.status === "stale") {
       if (!isStaleItem(item, nowMs)) return false;
-    } else {
-      if (item.status !== "active") return false;
+    } else if (item.status !== "active") {
+      return false;
     }
-
+  }
+  if (skip !== "scope") {
     if (filter.scope.type === "general") {
       if (item.scope !== "general") return false;
     } else if (filter.scope.type === "project") {
       if (item.scope !== "project" || item.project !== filter.scope.project) return false;
     }
-
-    if (filter.kind !== "all" && item.kind !== filter.kind) return false;
-    if (filter.source !== "all" && item.by !== filter.source) return false;
-    if (filter.tag && !item.tags.includes(filter.tag)) return false;
-    if (filter.peerOnly && item.share !== "peer") return false;
-
-    return true;
-  });
+  }
+  if (skip !== "kind" && filter.kind !== "all" && item.kind !== filter.kind) return false;
+  if (skip !== "source" && filter.source !== "all" && item.by !== filter.source) return false;
+  if (skip !== "peerOnly" && filter.peerOnly && item.share !== "peer") return false;
+  if (skip !== "tags" && tags.length > 0 && !tags.every((t) => item.tags.includes(t))) return false;
+  return true;
 }
 
-/** 排序：有搜索结果时按搜索分数降序，否则按 updatedAt 降序 */
+export interface FacetTag {
+  tag: string;
+  count: number;
+  selected: boolean;
+}
+
+/** 分面计数：每个维度的数目按其它筛选（及搜索命中）生效后的结果算 */
+export interface FacetCounts {
+  scopeAll: number;
+  scopeGeneral: number;
+  byProject: Record<string, number>;
+  peerOnly: number;
+  status: { active: number; archived: number; stale: number };
+  kindAll: number;
+  byKind: Record<Kind, number>;
+  sourceAll: number;
+  bySource: { owner: number; agent: number };
+  tags: FacetTag[];
+}
+
+export function computeFacetCounts(
+  items: MemoryListItem[],
+  projects: ProjectSummary[],
+  filter: FilterState,
+  query = "",
+  searchHits: SearchHit[] | null = null,
+  nowMs = Date.now(),
+): FacetCounts {
+  const parsed = parseSearchQuery(query);
+  const tags = effectiveTags(filter, parsed.tags);
+  const pool = searchPool(items, parsed.text, searchHits);
+
+  const byProject: Record<string, number> = {};
+  for (const p of projects) byProject[p.id] = 0;
+
+  let scopeAll = 0;
+  let scopeGeneral = 0;
+  let peerOnly = 0;
+  const status = { active: 0, archived: 0, stale: 0 };
+  let kindAll = 0;
+  const byKind: Record<Kind, number> = { user: 0, feedback: 0, project: 0, reference: 0, person: 0 };
+  let sourceAll = 0;
+  const bySource = { owner: 0, agent: 0 };
+
+  const allKnownTags = new Set<string>(tags);
+  for (const item of items) {
+    for (const t of item.tags) allKnownTags.add(t);
+  }
+  const tagCounts = new Map<string, number>();
+
+  for (const item of pool) {
+    if (matchesFilter(item, filter, tags, nowMs, "scope")) {
+      scopeAll++;
+      if (item.scope === "general") scopeGeneral++;
+      else if (item.project) byProject[item.project] = (byProject[item.project] ?? 0) + 1;
+    }
+    if (matchesFilter(item, filter, tags, nowMs, "peerOnly") && item.share === "peer") peerOnly++;
+    if (matchesFilter(item, filter, tags, nowMs, "status")) {
+      if (item.status === "archived") status.archived++;
+      else {
+        status.active++;
+        if (isStaleItem(item, nowMs)) status.stale++;
+      }
+    }
+    if (matchesFilter(item, filter, tags, nowMs, "kind")) {
+      kindAll++;
+      byKind[item.kind]++;
+    }
+    if (matchesFilter(item, filter, tags, nowMs, "source")) {
+      sourceAll++;
+      if (item.by === "owner") bySource.owner++;
+      else bySource.agent++;
+    }
+    if (matchesFilter(item, filter, tags, nowMs)) {
+      for (const t of item.tags) tagCounts.set(t, (tagCounts.get(t) ?? 0) + 1);
+    }
+  }
+
+  const selectedSet = new Set(tags);
+  const tagList: FacetTag[] = [...allKnownTags]
+    .map((tag) => ({ tag, count: tagCounts.get(tag) ?? 0, selected: selectedSet.has(tag) }))
+    .sort((a, b) => {
+      if (a.selected !== b.selected) return a.selected ? -1 : 1;
+      return b.count - a.count || a.tag.localeCompare(b.tag);
+    });
+
+  return { scopeAll, scopeGeneral, byProject, peerOnly, status, kindAll, byKind, sourceAll, bySource, tags: tagList };
+}
+
+/** 按筛选条件过滤条目（多标签取交集） */
+export function filterItems(
+  items: MemoryListItem[],
+  filter: FilterState,
+  nowMs = Date.now(),
+  extraTags: string[] = [],
+): MemoryListItem[] {
+  const tags = effectiveTags(filter, extraTags);
+  return items.filter((item) => matchesFilter(item, filter, tags, nowMs));
+}
+
+/** 排序：有搜索词且有命中时按搜索分数降序，否则按 updatedAt 降序 */
 export function applySearchAndSort(
   filtered: MemoryListItem[],
-  query: string,
+  queryText: string,
   searchHits: SearchHit[] | null,
 ): MemoryListItem[] {
-  const q = query.trim();
-  if (!q) {
-    return [...filtered].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  }
+  const q = queryText.trim();
+  if (!q) return [...filtered].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   if (searchHits !== null) {
     const scoreById = new Map<string, number>();
     for (const h of searchHits) {
@@ -216,27 +328,121 @@ export function applySearchAndSort(
           b.updatedAt.localeCompare(a.updatedAt),
       );
   }
-  // 归档筛选等后端 search 不涵盖时的轻量回退匹配
-  const lower = q.toLowerCase();
   return filtered
-    .filter(
-      (item) =>
-        item.title.toLowerCase().includes(lower) ||
-        item.hook.toLowerCase().includes(lower) ||
-        item.tags.some((t) => t.toLowerCase().includes(lower)) ||
-        item.id.toLowerCase().includes(lower),
-    )
+    .filter((item) => matchesSearchLocal(item, q))
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
-export interface OrganizeNotice {
-  kind: "stale" | "softLimit";
-  message: string;
-  actionLabel: string;
-  targetScope?: { type: "general" } | { type: "project"; project: string };
+/** 一步完成：解析 #标签 + 左栏筛选 + 搜索命中交集 + 排序 */
+export function selectVisibleItems(
+  items: MemoryListItem[],
+  filter: FilterState,
+  query: string,
+  searchHits: SearchHit[] | null,
+  nowMs = Date.now(),
+): MemoryListItem[] {
+  const parsed = parseSearchQuery(query);
+  const filtered = filterItems(items, filter, nowMs, parsed.tags);
+  return applySearchAndSort(filtered, parsed.text, searchHits);
 }
 
-/** 检查整理提示（软上限或 90 天久未用，adr-027 §7） */
+export interface SidebarProjectsView {
+  visible: ProjectSummary[];
+  total: number;
+  hiddenCount: number;
+  showSearch: boolean;
+}
+
+/** 左栏项目列表：按分面数目排序、支持小搜索框过滤、>6 时折叠（始终保留当前选中项目） */
+export function filterProjectsForSidebar(
+  projects: ProjectSummary[],
+  byProjectCount: Record<string, number>,
+  projectQuery: string,
+  selectedProjectId: string | null,
+  expanded: boolean,
+  limit = PROJECT_COLLAPSE_LIMIT,
+): SidebarProjectsView {
+  const sorted = [...projects].sort((a, b) => {
+    const ca = byProjectCount[a.id] ?? 0;
+    const cb = byProjectCount[b.id] ?? 0;
+    return cb - ca || projectDisplayName(a.id, a.name).localeCompare(projectDisplayName(b.id, b.name));
+  });
+  const q = projectQuery.trim().toLowerCase();
+  const matched = q
+    ? sorted.filter((p) => {
+        const label = projectDisplayName(p.id, p.name).toLowerCase();
+        return label.includes(q) || p.id.toLowerCase().includes(q);
+      })
+    : sorted;
+
+  const showSearch = projects.length > limit;
+  if (q || expanded || matched.length <= limit) {
+    return { visible: matched, total: matched.length, hiddenCount: 0, showSearch };
+  }
+  const visible = matched.slice(0, limit);
+  if (selectedProjectId && !visible.some((p) => p.id === selectedProjectId)) {
+    const sel = matched.find((p) => p.id === selectedProjectId);
+    if (sel) visible[limit - 1] = sel;
+  }
+  return { visible, total: matched.length, hiddenCount: Math.max(0, matched.length - visible.length), showSearch };
+}
+
+export interface SidebarTagsView {
+  visible: FacetTag[];
+  total: number;
+  hiddenCount: number;
+}
+
+/** 左栏标签列表：选中项排最前、支持小搜索框过滤、超长时折叠 */
+export function filterTagsForSidebar(
+  tags: FacetTag[],
+  tagQuery: string,
+  expanded: boolean,
+  limit = TAG_COLLAPSE_LIMIT,
+): SidebarTagsView {
+  const q = tagQuery.trim().replace(/^#+/, "").toLowerCase();
+  const matched = q ? tags.filter((t) => t.tag.toLowerCase().includes(q)) : tags;
+  if (q || expanded || matched.length <= limit) {
+    return { visible: matched, total: matched.length, hiddenCount: 0 };
+  }
+  const selected = matched.filter((t) => t.selected);
+  const rest = matched.filter((t) => !t.selected);
+  const visible = [...selected, ...rest.slice(0, Math.max(0, limit - selected.length))];
+  return { visible, total: matched.length, hiddenCount: Math.max(0, matched.length - visible.length) };
+}
+
+export interface ActiveFilterChip {
+  kind: "scope" | "status" | "kind" | "source" | "peerOnly" | "tag";
+  value: string;
+  label: string;
+}
+
+/** 列表上方当前生效的筛选小标签清单（每项可单独移除） */
+export function buildActiveFilterChips(
+  filter: FilterState,
+  projects: ProjectSummary[],
+  query = "",
+): ActiveFilterChip[] {
+  const chips: ActiveFilterChip[] = [];
+  if (filter.scope.type === "general") {
+    chips.push({ kind: "scope", value: "general", label: "非项目" });
+  } else if (filter.scope.type === "project") {
+    const p = projects.find((x) => x.id === filter.scope.project);
+    chips.push({ kind: "scope", value: filter.scope.project, label: projectDisplayName(filter.scope.project, p?.name) });
+  }
+  if (filter.status === "archived") chips.push({ kind: "status", value: "archived", label: "已归档" });
+  else if (filter.status === "stale") chips.push({ kind: "status", value: "stale", label: "90 天没用过" });
+  if (filter.kind !== "all") chips.push({ kind: "kind", value: filter.kind, label: KIND_LABELS[filter.kind] });
+  if (filter.source === "owner") chips.push({ kind: "source", value: "owner", label: "我写的" });
+  else if (filter.source === "agent") chips.push({ kind: "source", value: "agent", label: "AI 写的" });
+  if (filter.peerOnly) chips.push({ kind: "peerOnly", value: "1", label: "可对外" });
+  const parsed = parseSearchQuery(query);
+  for (const t of effectiveTags(filter, parsed.tags)) {
+    chips.push({ kind: "tag", value: t, label: `#${t}` });
+  }
+  return chips;
+}
+
 export function computeOrganizeNotice(
   items: MemoryListItem[],
   projects: ProjectSummary[],
@@ -244,170 +450,16 @@ export function computeOrganizeNotice(
   filter: FilterState,
   nowMs = Date.now(),
 ): OrganizeNotice | null {
-  const generalActive = items.filter((i) => i.status === "active" && i.scope === "general").length;
-  if (generalActive > limits.softGeneral) {
-    return {
-      kind: "softLimit",
-      message: `非项目记忆已有 ${generalActive} 条（建议 ≤ ${limits.softGeneral} 条），可以归档或合并一部分`,
-      actionLabel: "查看非项目",
-      targetScope: { type: "general" },
-    };
-  }
-  const overProject = projects.find((p) => p.count > limits.softProject);
-  if (overProject) {
-    return {
-      kind: "softLimit",
-      message: `「${overProject.name ?? overProject.id}」已有 ${overProject.count} 条活跃记忆（建议 ≤ ${limits.softProject} 条）`,
-      actionLabel: "查看该项目",
-      targetScope: { type: "project", project: overProject.id },
-    };
-  }
-  if (filter.status !== "stale") {
-    const staleCount = items.filter((i) => isStaleItem(i, nowMs)).length;
-    if (staleCount > 0) {
-      return {
-        kind: "stale",
-        message: `有 ${staleCount} 条活跃记忆已超过 ${STALE_DAYS} 天没用过`,
-        actionLabel: "筛出整理",
-      };
-    }
-  }
-  return null;
-}
-
-/** 格式化相对时间（中文短句） */
-export function formatRelativeTime(iso: string | undefined, nowMs = Date.now()): string {
-  if (!iso) return "从未";
-  const ts = Date.parse(iso);
-  if (!Number.isFinite(ts)) return iso;
-  const diffSec = Math.floor((nowMs - ts) / 1000);
-  if (diffSec < 0) return "刚刚";
-  if (diffSec < 60) return "刚刚";
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin} 分钟前`;
-  const diffHour = Math.floor(diffMin / 60);
-  if (diffHour < 24) return `${diffHour} 小时前`;
-  const diffDay = Math.floor(diffHour / 24);
-  if (diffDay === 1) return "昨天";
-  if (diffDay < 30) return `${diffDay} 天前`;
-  const diffMonth = Math.floor(diffDay / 30);
-  if (diffMonth < 12) return `${diffMonth} 个月前`;
-  const d = new Date(ts);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
-
-/** 格式化完整时间戳（用于悬停提示与版本历史） */
-export function formatAbsoluteTime(iso: string | undefined): string {
-  if (!iso) return "";
-  const ts = Date.parse(iso);
-  if (!Number.isFinite(ts)) return iso;
-  const d = new Date(ts);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-/** 评估开场带入预算提示（adr-027 §5.1） */
-export function formatBudgetNotice(
-  budget: BudgetInfo,
-  memoryChars = 0,
-): { level: "ok" | "warn" | "danger"; text: string } {
-  const remaining = Math.max(0, budget.limit - budget.used);
-  if (budget.used > budget.limit) {
-    return {
-      level: "danger",
-      text: `开场带入已超出上限（已用 ${budget.used} / ${budget.limit} 字，剩余 0 字），超出部分对话开头不会带入`,
-    };
-  }
-  // 后台 context.ts 留 200 字给末尾计数行，超限条目会被跳过
-  if (remaining < 220 || (memoryChars > 0 && budget.used + memoryChars > budget.limit)) {
-    return {
-      level: "warn",
-      text: `开场带入接近上限（已用 ${budget.used} / ${budget.limit} 字，还剩 ${remaining} 字），再开可能带不下`,
-    };
-  }
-  return {
-    level: "ok",
-    text: `已开启开场带入 · 当前预算 ${budget.used} / ${budget.limit} 字（还剩 ${remaining} 字）`,
-  };
-}
-
-/** 轻量安全 Markdown 预览渲染：支持标题、粗体、行内代码、列表、代码块、[[m-xxxxxx]] 跳转链接 */
-export function renderMarkdownPreview(
-  body: string,
-  titleLookup: (id: string) => string | undefined,
-): string {
-  const lines = body.replace(/\r\n/g, "\n").split("\n");
-  const out: string[] = [];
-  let inCode = false;
-  let inList = false;
-
-  const inline = (raw: string): string => {
-    let s = esc(raw);
-    s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
-    s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-    s = s.replace(/\[\[(m-[0-9a-z]{6})\]\]/g, (_all, id: string) => {
-      const title = titleLookup(id);
-      const label = title ? esc(title) : id;
-      return `<button type="button" class="wiki-link" data-jump-id="${id}" title="跳转到 ${id}">${label}</button>`;
-    });
-    return s;
-  };
-
-  for (const line of lines) {
-    if (line.trimStart().startsWith("```")) {
-      if (inList) {
-        out.push("</ul>");
-        inList = false;
-      }
-      if (!inCode) {
-        out.push("<pre><code>");
-        inCode = true;
-      } else {
-        out.push("</code></pre>");
-        inCode = false;
-      }
-      continue;
-    }
-    if (inCode) {
-      out.push(`${esc(line)}\n`);
-      continue;
-    }
-    const listMatch = /^\s*[-*]\s+(.*)$/.exec(line);
-    if (listMatch) {
-      if (!inList) {
-        out.push("<ul>");
-        inList = true;
-      }
-      out.push(`<li>${inline(listMatch[1] ?? "")}</li>`);
-      continue;
-    }
-    if (inList) {
-      out.push("</ul>");
-      inList = false;
-    }
-    const hMatch = /^(#{1,3})\s+(.*)$/.exec(line);
-    if (hMatch) {
-      const lvl = Math.min(4, (hMatch[1]?.length ?? 1) + 2);
-      out.push(`<h${lvl}>${inline(hMatch[2] ?? "")}</h${lvl}>`);
-      continue;
-    }
-    if (!line.trim()) {
-      out.push('<div class="md-gap"></div>');
-      continue;
-    }
-    out.push(`<p>${inline(line)}</p>`);
-  }
-  if (inList) out.push("</ul>");
-  if (inCode) out.push("</code></pre>");
-  return out.join("");
+  return computeOrganizeNoticeByStatus(items, projects, limits, filter.status, nowMs);
 }
 
 /** 是否有激活的非默认筛选 */
-export function hasActiveFilters(filter: FilterState): boolean {
+export function hasActiveFilters(filter: FilterState, queryTags: string[] = []): boolean {
   return (
     filter.scope.type !== "all" ||
     filter.kind !== "all" ||
-    filter.tag !== null ||
+    filter.tags.length > 0 ||
+    queryTags.length > 0 ||
     filter.source !== "all" ||
     filter.status !== "active" ||
     filter.peerOnly
@@ -415,14 +467,7 @@ export function hasActiveFilters(filter: FilterState): boolean {
 }
 
 export function defaultFilter(): FilterState {
-  return {
-    scope: { type: "all" },
-    kind: "all",
-    tag: null,
-    source: "all",
-    status: "active",
-    peerOnly: false,
-  };
+  return { scope: { type: "all" }, kind: "all", tags: [], source: "all", status: "active", peerOnly: false };
 }
 
 export { KINDS };

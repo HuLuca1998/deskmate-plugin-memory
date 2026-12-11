@@ -141,19 +141,11 @@ export interface DetailResponse {
 
 export interface SearchHit {
   id: string;
-  kind: Kind;
-  title: string;
-  hook: string;
-  tags: string[];
-  scope: "project" | "general";
-  updatedAt: string;
   score: number;
 }
 
 export interface SearchResponse {
-  total: number;
   hits: SearchHit[];
-  tags: Record<string, number>;
 }
 
 export interface BudgetInfo {
@@ -187,7 +179,7 @@ export type SourceFilter = "all" | "owner" | "agent";
 export interface FilterState {
   scope: ScopeFilter;
   kind: Kind | "all";
-  tag: string | null;
+  tags: string[];
   source: SourceFilter;
   status: StatusFilter;
   peerOnly: boolean;
