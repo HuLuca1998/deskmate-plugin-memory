@@ -1,6 +1,6 @@
 {
   "name": "deskmate-plugin-memory",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Memory plugin for Deskmate: agents search and write the owner's memories, the owner can undo every write",
   "type": "module",
   "license": "MIT",
