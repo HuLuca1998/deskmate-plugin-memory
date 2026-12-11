@@ -77,12 +77,9 @@ export class MemoryClient {
             id
         });
     }
-    search(query, project) {
+    search(query) {
         return this.call("search", {
-            query,
-            ...project ? {
-                project
-            } : {}
+            query
         });
     }
     create(payload) {

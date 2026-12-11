@@ -9,7 +9,12 @@ export function createInitialState() {
         filter: defaultFilter(),
         query: "",
         searchHits: null,
+        projectQuery: "",
+        projectsExpanded: false,
+        tagQuery: "",
+        tagsExpanded: false,
         listLoading: true,
+        listError: null,
         selectedId: null,
         record: null,
         backlinks: [],
@@ -17,6 +22,7 @@ export function createInitialState() {
         draft: null,
         previewMode: false,
         detailLoading: false,
+        detailError: null,
         saving: false,
         error: null,
         remoteStale: false,
@@ -74,9 +80,9 @@ export function createNewDraft(filter, projects) {
         customScope: false,
         customProjectId: "",
         customProjectName: "",
-        tags: filter.tag ? [
-            filter.tag
-        ] : [],
+        tags: [
+            ...filter.tags
+        ],
         links: [],
         autoload: false,
         share: scope.type === "project" ? "peer" : "private",

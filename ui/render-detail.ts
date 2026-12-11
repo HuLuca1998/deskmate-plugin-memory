@@ -1,5 +1,5 @@
 /**
- * 右栏详情/编辑区与模态框渲染模板。
+ * 右栏详情/编辑区与模态框渲染模板（计数与时间使用界面字体 + tabular-nums）。
  */
 import { ICONS } from "./icons.ts";
 import {
@@ -8,6 +8,7 @@ import {
   formatAbsoluteTime,
   formatBudgetNotice,
   KIND_LABELS,
+  projectDisplayName,
   renderMarkdownPreview,
 } from "./logic.ts";
 import type { DraftMemory } from "./state.ts";
@@ -32,7 +33,9 @@ export interface DetailRenderState {
   allTags: string[];
   limits: Limits;
   previewMode: boolean;
+  listLoading: boolean;
   loading: boolean;
+  detailError: string | null;
   saving: boolean;
   error: string | null;
   remoteStale: boolean;
@@ -40,9 +43,9 @@ export interface DetailRenderState {
 }
 
 function counterClass(len: number, max: number): string {
-  if (len > max) return "char-counter mono over";
-  if (len >= Math.floor(max * 0.85)) return "char-counter mono warn";
-  return "char-counter mono";
+  if (len > max) return "char-counter num over";
+  if (len >= Math.floor(max * 0.85)) return "char-counter num warn";
+  return "char-counter num";
 }
 
 function renderBudgetHtml(budget: BudgetInfo | null, approxChars: number): string {
@@ -75,7 +78,7 @@ function renderLinksCard(
     <div class="section-card">
       <div class="section-title">
         <span class="section-title-left">${ICONS.link}<span>关联记忆</span></span>
-        <span class="muted-note mono">${draft.links.length} / ${limits.links}</span>
+        <span class="muted-note num">${draft.links.length} / ${limits.links}</span>
       </div>
       ${
         draft.links.length
@@ -124,7 +127,7 @@ function renderBacklinksAndHistory(
     <div class="section-card">
       <div class="section-title">
         <span class="section-title-left">${ICONS.arrowUpRight}<span>被谁关联</span></span>
-        <span class="muted-note mono">${backlinks.length}</span>
+        <span class="muted-note num">${backlinks.length}</span>
       </div>
       ${
         backlinks.length
@@ -147,7 +150,7 @@ function renderBacklinksAndHistory(
     <div class="section-card">
       <div class="section-title">
         <span class="section-title-left">${ICONS.history}<span>历史版本</span></span>
-        <span class="muted-note mono">保留最近 ${limits.history} 版</span>
+        <span class="muted-note num">保留最近 ${limits.history} 版</span>
       </div>
       ${
         versions.length
@@ -158,10 +161,10 @@ function renderBacklinksAndHistory(
                   (v) => `
                 <div class="ver-row">
                   <div class="ver-main">
-                    <span class="ver-rev mono">v${v.rev}</span>
+                    <span class="ver-rev num">v${v.rev}</span>
                     <span class="ver-title" title="${esc(v.title)}">${esc(v.title)}</span>
                   </div>
-                  <span class="ver-meta">${v.by === "owner" ? "我" : "AI"} · <span class="mono">${esc(formatAbsoluteTime(v.at))}</span></span>
+                  <span class="ver-meta">${v.by === "owner" ? "我" : "AI"} · <span class="num">${esc(formatAbsoluteTime(v.at))}</span></span>
                   <button type="button" class="icon-btn xs" data-revert-rev="${v.rev}" title="回退到 v${v.rev}" aria-label="回退到版本 ${v.rev}">${ICONS.revert}</button>
                 </div>`,
                 )
@@ -173,10 +176,49 @@ function renderBacklinksAndHistory(
   `;
 }
 
+function renderDetailSkeleton(): string {
+  return `
+    <div class="detail-topbar">
+      <div class="detail-top-left">
+        <button type="button" class="icon-btn mobile-back-btn" data-mobile-back="1" title="返回列表" aria-label="返回列表">${ICONS.back}</button>
+        <div class="skel-bar" style="width:84px;height:20px;"></div>
+        <div class="skel-bar" style="width:120px;height:14px;"></div>
+      </div>
+    </div>
+    <div class="detail-scroll" aria-busy="true" aria-label="正在加载记忆详情">
+      <div class="skel-bar" style="width:42%;height:32px;"></div>
+      <div class="skel-bar" style="width:76%;height:28px;"></div>
+      <div class="skel-bar" style="width:100%;height:150px;"></div>
+      <div class="skel-bar" style="width:100%;height:120px;"></div>
+    </div>
+  `;
+}
+
 export function renderDetailPane(state: DetailRenderState): string {
   const { draft, record, backlinks, versions, allItems, projects, allTags, limits } = state;
 
+  if ((state.loading || state.listLoading) && !draft) {
+    return renderDetailSkeleton();
+  }
+
+  if (state.detailError && !draft) {
+    return `
+      <div class="detail-topbar">
+        <div class="detail-top-left">
+          <button type="button" class="icon-btn mobile-back-btn" data-mobile-back="1" title="返回列表" aria-label="返回列表">${ICONS.back}</button>
+        </div>
+      </div>
+      <div class="empty-pane" role="alert">
+        <div class="empty-icon-badge danger">${ICONS.alert}</div>
+        <div class="empty-title">读取记忆详情失败</div>
+        <div class="empty-desc">${esc(state.detailError)}</div>
+        <button type="button" class="icon-btn md secondary" id="retry-detail-btn" title="重试读取详情" aria-label="重试读取详情">${ICONS.refresh}</button>
+      </div>
+    `;
+  }
+
   if (!draft) {
+    const emptyRepo = allItems.length === 0;
     return `
       <div class="detail-topbar">
         <div class="detail-top-left">
@@ -184,9 +226,9 @@ export function renderDetailPane(state: DetailRenderState): string {
         </div>
       </div>
       <div class="empty-pane">
-        ${ICONS.brain}
-        <div class="empty-title">选择一条记忆查看或编辑</div>
-        <div class="empty-desc">也可以点右上角的加号，亲手写一条新的记忆。</div>
+        <div class="empty-icon-badge">${ICONS.brain}</div>
+        <div class="empty-title">${emptyRepo ? "在这里查看或编辑记忆" : "选择一条记忆查看或编辑"}</div>
+        <div class="empty-desc">${emptyRepo ? "点左侧新建按钮亲手写一条，或在对话中让 agent 帮你自动记下。" : "也可以点上方加号，亲手写一条新的记忆。"}</div>
       </div>
     `;
   }
@@ -234,9 +276,9 @@ export function renderDetailPane(state: DetailRenderState): string {
             : `<button type="button" class="id-chip mono" data-copy-ref="${esc(draft.id ?? "")}" title="点击复制引用 [[${esc(draft.id ?? "")}]]">${ICONS.copy}<span>${esc(draft.id ?? "")}</span></button>`
         }
         <span class="detail-meta-inline">
-          ${record ? `<span class="mono">v${record.rev}</span><span>·</span>` : ""}
+          ${record ? `<span class="num">v${record.rev}</span><span>·</span>` : ""}
           <span>${esc(sourceText)}</span>
-          ${record ? `<span>·</span><span title="上次使用：${esc(formatAbsoluteTime(record.lastUsedAt) || "从未")}">用过 ${record.useCount} 次</span>` : ""}
+          ${record ? `<span class="detail-meta-extra">·</span><span class="detail-meta-extra num" title="上次使用：${esc(formatAbsoluteTime(record.lastUsedAt) || "从未")}">用过 ${record.useCount} 次</span>` : ""}
         </span>
       </div>
       <div class="detail-actions">
@@ -260,8 +302,15 @@ export function renderDetailPane(state: DetailRenderState): string {
     </div>
 
     <div class="detail-scroll">
-      ${state.loading ? `<div class="muted-note">正在加载详情…</div>` : ""}
       ${state.error ? `<div class="inline-banner danger" role="alert"><span class="banner-text">${ICONS.alert}<span>${esc(state.error)}</span></span></div>` : ""}
+      ${
+        state.detailError
+          ? `<div class="inline-banner danger" role="alert">
+              <span class="banner-text">${ICONS.alert}<span>${esc(state.detailError)}</span></span>
+              <button type="button" class="icon-btn xs" id="retry-detail-btn" title="重试读取详情" aria-label="重试读取详情">${ICONS.refresh}</button>
+            </div>`
+          : ""
+      }
       ${
         state.remoteStale
           ? `<div class="inline-banner info" role="status">
@@ -319,7 +368,7 @@ export function renderDetailPane(state: DetailRenderState): string {
             <label class="field-label" for="select-scope">范围</label>
             <select id="select-scope" class="select-input">
               <option value="general" ${scopeValue === "general" ? "selected" : ""}>非项目（任意对话可读）</option>
-              ${scopeProjects.map((p) => `<option value="project:${esc(p.id)}" ${scopeValue === `project:${p.id}` ? "selected" : ""}>项目：${esc(p.name ?? p.id)}</option>`).join("")}
+              ${scopeProjects.map((p) => `<option value="project:${esc(p.id)}" ${scopeValue === `project:${p.id}` ? "selected" : ""}>项目：${esc(projectDisplayName(p.id, p.name))}</option>`).join("")}
               <option value="__custom__" ${scopeValue === "__custom__" ? "selected" : ""}>自定义项目…</option>
             </select>
             ${
@@ -336,7 +385,7 @@ export function renderDetailPane(state: DetailRenderState): string {
         <div class="switch-row">
           <div class="switch-info">
             <span class="switch-title">${ICONS.autoload}<span>开场带入</span></span>
-            <span class="switch-desc">对话第一轮自动带给 agent，整段合计 ≤ ${limits.autoload} 字</span>
+            <span class="switch-desc">对话第一轮自动带给 agent，整段合计 ≤ <span class="num">${limits.autoload}</span> 字</span>
           </div>
           <button type="button" class="switch" id="switch-autoload" role="switch" aria-checked="${draft.autoload}" aria-label="开场带入" title="${draft.autoload ? "关闭开场带入" : "开启开场带入"}">
             <span class="switch-thumb"></span>
@@ -358,10 +407,10 @@ export function renderDetailPane(state: DetailRenderState): string {
         <div class="field-group">
           <div class="field-head">
             <label class="field-label" for="tag-input">标签</label>
-            <span class="char-counter mono">${draft.tags.length} / ${limits.tags}</span>
+            <span class="char-counter num">${draft.tags.length} / ${limits.tags}</span>
           </div>
           <div class="tags-editor">
-            ${draft.tags.map((t) => `<span class="tag-chip">#${esc(t)}<button type="button" data-remove-tag="${esc(t)}" title="移除标签 #${esc(t)}" aria-label="移除标签 ${esc(t)}">${ICONS.close}</button></span>`).join("")}
+            ${draft.tags.map((t) => `<span class="tag-chip">#${esc(t)}<button type="button" data-remove-tag="${esc(t)}" title="移除标签 #${esc(t)}" aria-label="移除标签 ${esc(t)}">${ICONS.closeSm}</button></span>`).join("")}
             <input id="tag-input" class="tag-inline-input" list="tag-suggestions" placeholder="${draft.tags.length >= limits.tags ? "已达上限" : "输入标签后回车…"}" ${draft.tags.length >= limits.tags ? "disabled" : ""} />
             <datalist id="tag-suggestions">
               ${allTags.filter((t) => !draft.tags.includes(t)).map((t) => `<option value="${esc(t)}"></option>`).join("")}
@@ -415,7 +464,7 @@ export function renderImportResultModal(
     <div class="modal-backdrop" data-close-modal="1">
       <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="import-modal-title">
         <h3 id="import-modal-title" class="modal-title">导入完成</h3>
-        <p class="modal-desc">已导入 <strong>${imported}</strong> 条记忆，跳过 <strong>${skipped.length}</strong> 个文件：</p>
+        <p class="modal-desc">已导入 <strong class="num">${imported}</strong> 条记忆，跳过 <strong class="num">${skipped.length}</strong> 个文件：</p>
         <div class="modal-list">
           ${skipped.map((s) => `<div class="modal-skip-item"><b>${esc(s.name)}</b><span>${esc(s.reason)}</span></div>`).join("")}
         </div>

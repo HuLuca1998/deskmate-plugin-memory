@@ -1,79 +1,168 @@
+import { computeOrganizeNotice as computeOrganizeNoticeByStatus, esc, isStaleItem, KIND_LABELS, normalizeTag, projectDisplayName } from "./format.js";
 import { KINDS } from "./types.js";
-export const STALE_DAYS = 90;
-const DAY_MS = 86_400_000;
-export const KIND_LABELS = {
-    user: "主人偏好",
-    feedback: "做法纠正",
-    project: "项目约定",
-    reference: "外部参考",
-    person: "同事分工"
-};
-export const KIND_SHORT = {
-    user: "偏好",
-    feedback: "纠正",
-    project: "项目",
-    reference: "参考",
-    person: "同事"
-};
-export function esc(s) {
-    return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+export { charCount, deriveProjects, esc, formatAbsoluteTime, formatBudgetNotice, formatRelativeTime, isStaleItem, KIND_LABELS, KIND_SHORT, normalizeTag, parseTagInput, projectDisplayName, renderMarkdownPreview, STALE_DAYS } from "./format.js";
+export const PROJECT_COLLAPSE_LIMIT = 6;
+export const TAG_COLLAPSE_LIMIT = 12;
+const CJK_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+export function parseSearchQuery(raw) {
+    const tags = [];
+    const stripped = raw.replace(/(^|\s)#([^\s#,，]+)/gu, (full, lead, token)=>{
+        const norm = normalizeTag(token);
+        if (!norm) return full;
+        if (!tags.includes(norm)) tags.push(norm);
+        return lead;
+    });
+    const text = stripped.replace(/\s+/g, " ").trim();
+    const terms = text ? text.split(" ").filter(Boolean) : [];
+    return {
+        text,
+        tags,
+        terms
+    };
 }
-export function charCount(s) {
-    return [
-        ...s
-    ].length;
+export function removeQueryTag(raw, tag) {
+    const target = normalizeTag(tag);
+    if (!target) return raw;
+    return raw.replace(/(^|\s)#([^\s#,，]+)/gu, (full, lead, token)=>normalizeTag(token) === target ? lead : full).replace(/\s+/g, " ").trim();
 }
-export function normalizeTag(raw) {
-    return raw.trim().replace(/^#+/, "").toLowerCase().replace(/[^\p{L}\p{N}_-]+/gu, "-").replace(/^-+|-+$/g, "");
-}
-export function parseTagInput(raw, existing, maxTags, maxLen) {
-    const out = [
-        ...existing
+export function highlightText(raw, queryText) {
+    const q = queryText.trim();
+    if (!raw || !q) return esc(raw);
+    const terms = [
+        ...new Set(q.split(/\s+/).filter(Boolean))
     ];
-    const parts = raw.split(/[,，\s]+/);
-    for (const part of parts){
-        const tag = normalizeTag(part);
-        if (!tag || charCount(tag) > maxLen) continue;
-        if (!out.includes(tag) && out.length < maxTags) out.push(tag);
+    if (terms.length === 0) return esc(raw);
+    const lowerRaw = raw.toLowerCase();
+    const spans = [];
+    const collectMatches = (needle)=>{
+        if (!needle) return false;
+        const lowerNeedle = needle.toLowerCase();
+        let idx = 0;
+        let found = false;
+        while(idx <= lowerRaw.length - lowerNeedle.length){
+            const hit = lowerRaw.indexOf(lowerNeedle, idx);
+            if (hit === -1) break;
+            spans.push([
+                hit,
+                hit + lowerNeedle.length
+            ]);
+            found = true;
+            idx = hit + Math.max(1, lowerNeedle.length);
+        }
+        return found;
+    };
+    for (const term of terms){
+        if (collectMatches(term)) continue;
+        if (CJK_RE.test(term)) {
+            const chars = [
+                ...term
+            ];
+            let matchedBigram = false;
+            for(let i = 0; i + 1 < chars.length; i++){
+                if (CJK_RE.test(chars[i]) && CJK_RE.test(chars[i + 1])) {
+                    if (collectMatches(`${chars[i]}${chars[i + 1]}`)) matchedBigram = true;
+                }
+            }
+            if (!matchedBigram) {
+                for (const ch of chars){
+                    if (CJK_RE.test(ch)) collectMatches(ch);
+                }
+            }
+        }
+    }
+    if (spans.length === 0) return esc(raw);
+    spans.sort((a, b)=>a[0] - b[0] || b[1] - a[1]);
+    const merged = [
+        spans[0]
+    ];
+    for(let i = 1; i < spans.length; i++){
+        const cur = spans[i];
+        const prev = merged[merged.length - 1];
+        if (cur[0] <= prev[1]) prev[1] = Math.max(prev[1], cur[1]);
+        else merged.push([
+            cur[0],
+            cur[1]
+        ]);
+    }
+    let out = "";
+    let pos = 0;
+    for (const [start, end] of merged){
+        if (start > pos) out += esc(raw.slice(pos, start));
+        out += `<mark class="hl">${esc(raw.slice(start, end))}</mark>`;
+        pos = end;
+    }
+    if (pos < raw.length) out += esc(raw.slice(pos));
+    return out;
+}
+export function effectiveTags(filter, queryTags = []) {
+    const out = [];
+    for (const t of filter.tags){
+        if (!out.includes(t)) out.push(t);
+    }
+    for (const t of queryTags){
+        if (!out.includes(t)) out.push(t);
     }
     return out;
 }
-export function isStaleItem(item, nowMs = Date.now()) {
-    if (item.status !== "active") return false;
-    const ref = item.lastUsedAt ?? item.updatedAt ?? item.createdAt;
-    const ts = Date.parse(ref);
-    if (!Number.isFinite(ts)) return false;
-    return nowMs - ts >= STALE_DAYS * DAY_MS;
+export function matchesSearchLocal(item, queryText) {
+    const terms = queryText.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (terms.length === 0) return true;
+    const hay = [
+        item.title,
+        item.hook,
+        item.id,
+        item.projectName ?? "",
+        item.project ?? "",
+        ...item.tags
+    ].join(" ").toLowerCase();
+    return terms.every((t)=>hay.includes(t));
 }
-export function deriveProjects(items, reported = []) {
-    const map = new Map();
-    for (const p of reported){
-        map.set(p.id, {
-            id: p.id,
-            ...p.name ? {
-                name: p.name
-            } : {},
-            count: 0
-        });
+function searchPool(items, queryText, searchHits) {
+    if (!queryText) return items;
+    if (searchHits !== null) {
+        const ids = new Set(searchHits.map((h)=>h.id));
+        return items.filter((item)=>ids.has(item.id));
     }
-    for (const item of items){
-        if (item.scope !== "project" || !item.project) continue;
-        const prev = map.get(item.project) ?? {
-            id: item.project,
-            ...item.projectName ? {
-                name: item.projectName
-            } : {},
-            count: 0
-        };
-        if (!prev.name && item.projectName) prev.name = item.projectName;
-        if (item.status === "active") prev.count++;
-        map.set(item.project, prev);
-    }
-    return [
-        ...map.values()
-    ].sort((a, b)=>b.count - a.count || (a.name ?? a.id).localeCompare(b.name ?? b.id));
+    return items.filter((item)=>matchesSearchLocal(item, queryText));
 }
-export function computeCounts(items, nowMs = Date.now()) {
+function matchesFilter(item, filter, tags, nowMs, skip) {
+    if (skip !== "status") {
+        if (filter.status === "archived") {
+            if (item.status !== "archived") return false;
+        } else if (filter.status === "stale") {
+            if (!isStaleItem(item, nowMs)) return false;
+        } else if (item.status !== "active") {
+            return false;
+        }
+    }
+    if (skip !== "scope") {
+        if (filter.scope.type === "general") {
+            if (item.scope !== "general") return false;
+        } else if (filter.scope.type === "project") {
+            if (item.scope !== "project" || item.project !== filter.scope.project) return false;
+        }
+    }
+    if (skip !== "kind" && filter.kind !== "all" && item.kind !== filter.kind) return false;
+    if (skip !== "source" && filter.source !== "all" && item.by !== filter.source) return false;
+    if (skip !== "peerOnly" && filter.peerOnly && item.share !== "peer") return false;
+    if (skip !== "tags" && tags.length > 0 && !tags.every((t)=>item.tags.includes(t))) return false;
+    return true;
+}
+export function computeFacetCounts(items, projects, filter, query = "", searchHits = null, nowMs = Date.now()) {
+    const parsed = parseSearchQuery(query);
+    const tags = effectiveTags(filter, parsed.tags);
+    const pool = searchPool(items, parsed.text, searchHits);
+    const byProject = {};
+    for (const p of projects)byProject[p.id] = 0;
+    let scopeAll = 0;
+    let scopeGeneral = 0;
+    let peerOnly = 0;
+    const status = {
+        active: 0,
+        archived: 0,
+        stale: 0
+    };
+    let kindAll = 0;
     const byKind = {
         user: 0,
         feedback: 0,
@@ -81,75 +170,76 @@ export function computeCounts(items, nowMs = Date.now()) {
         reference: 0,
         person: 0
     };
+    let sourceAll = 0;
     const bySource = {
         owner: 0,
         agent: 0
     };
-    const tagMap = new Map();
-    let allActive = 0;
-    let generalActive = 0;
-    let archived = 0;
-    let stale = 0;
-    let peerActive = 0;
+    const allKnownTags = new Set(tags);
     for (const item of items){
-        if (item.status === "archived") {
-            archived++;
-            continue;
-        }
-        allActive++;
-        if (item.scope === "general") generalActive++;
-        if (isStaleItem(item, nowMs)) stale++;
-        if (item.share === "peer") peerActive++;
-        byKind[item.kind]++;
-        if (item.by === "owner") bySource.owner++;
-        else bySource.agent++;
-        for (const t of item.tags)tagMap.set(t, (tagMap.get(t) ?? 0) + 1);
+        for (const t of item.tags)allKnownTags.add(t);
     }
-    const tags = [
-        ...tagMap.entries()
-    ].sort((a, b)=>b[1] - a[1] || a[0].localeCompare(b[0])).map(([tag, count])=>({
+    const tagCounts = new Map();
+    for (const item of pool){
+        if (matchesFilter(item, filter, tags, nowMs, "scope")) {
+            scopeAll++;
+            if (item.scope === "general") scopeGeneral++;
+            else if (item.project) byProject[item.project] = (byProject[item.project] ?? 0) + 1;
+        }
+        if (matchesFilter(item, filter, tags, nowMs, "peerOnly") && item.share === "peer") peerOnly++;
+        if (matchesFilter(item, filter, tags, nowMs, "status")) {
+            if (item.status === "archived") status.archived++;
+            else {
+                status.active++;
+                if (isStaleItem(item, nowMs)) status.stale++;
+            }
+        }
+        if (matchesFilter(item, filter, tags, nowMs, "kind")) {
+            kindAll++;
+            byKind[item.kind]++;
+        }
+        if (matchesFilter(item, filter, tags, nowMs, "source")) {
+            sourceAll++;
+            if (item.by === "owner") bySource.owner++;
+            else bySource.agent++;
+        }
+        if (matchesFilter(item, filter, tags, nowMs)) {
+            for (const t of item.tags)tagCounts.set(t, (tagCounts.get(t) ?? 0) + 1);
+        }
+    }
+    const selectedSet = new Set(tags);
+    const tagList = [
+        ...allKnownTags
+    ].map((tag)=>({
             tag,
-            count
-        }));
+            count: tagCounts.get(tag) ?? 0,
+            selected: selectedSet.has(tag)
+        })).sort((a, b)=>{
+        if (a.selected !== b.selected) return a.selected ? -1 : 1;
+        return b.count - a.count || a.tag.localeCompare(b.tag);
+    });
     return {
-        allActive,
-        generalActive,
-        archived,
-        stale,
+        scopeAll,
+        scopeGeneral,
+        byProject,
+        peerOnly,
+        status,
+        kindAll,
         byKind,
+        sourceAll,
         bySource,
-        peerActive,
-        tags
+        tags: tagList
     };
 }
-export function filterItems(items, filter, nowMs = Date.now()) {
-    return items.filter((item)=>{
-        if (filter.status === "archived") {
-            if (item.status !== "archived") return false;
-        } else if (filter.status === "stale") {
-            if (!isStaleItem(item, nowMs)) return false;
-        } else {
-            if (item.status !== "active") return false;
-        }
-        if (filter.scope.type === "general") {
-            if (item.scope !== "general") return false;
-        } else if (filter.scope.type === "project") {
-            if (item.scope !== "project" || item.project !== filter.scope.project) return false;
-        }
-        if (filter.kind !== "all" && item.kind !== filter.kind) return false;
-        if (filter.source !== "all" && item.by !== filter.source) return false;
-        if (filter.tag && !item.tags.includes(filter.tag)) return false;
-        if (filter.peerOnly && item.share !== "peer") return false;
-        return true;
-    });
+export function filterItems(items, filter, nowMs = Date.now(), extraTags = []) {
+    const tags = effectiveTags(filter, extraTags);
+    return items.filter((item)=>matchesFilter(item, filter, tags, nowMs));
 }
-export function applySearchAndSort(filtered, query, searchHits) {
-    const q = query.trim();
-    if (!q) {
-        return [
-            ...filtered
-        ].sort((a, b)=>b.updatedAt.localeCompare(a.updatedAt));
-    }
+export function applySearchAndSort(filtered, queryText, searchHits) {
+    const q = queryText.trim();
+    if (!q) return [
+        ...filtered
+    ].sort((a, b)=>b.updatedAt.localeCompare(a.updatedAt));
     if (searchHits !== null) {
         const scoreById = new Map();
         for (const h of searchHits){
@@ -158,157 +248,130 @@ export function applySearchAndSort(filtered, query, searchHits) {
         }
         return filtered.filter((item)=>scoreById.has(item.id)).sort((a, b)=>(scoreById.get(b.id) ?? 0) - (scoreById.get(a.id) ?? 0) || b.updatedAt.localeCompare(a.updatedAt));
     }
-    const lower = q.toLowerCase();
-    return filtered.filter((item)=>item.title.toLowerCase().includes(lower) || item.hook.toLowerCase().includes(lower) || item.tags.some((t)=>t.toLowerCase().includes(lower)) || item.id.toLowerCase().includes(lower)).sort((a, b)=>b.updatedAt.localeCompare(a.updatedAt));
+    return filtered.filter((item)=>matchesSearchLocal(item, q)).sort((a, b)=>b.updatedAt.localeCompare(a.updatedAt));
 }
-export function computeOrganizeNotice(items, projects, limits, filter, nowMs = Date.now()) {
-    const generalActive = items.filter((i)=>i.status === "active" && i.scope === "general").length;
-    if (generalActive > limits.softGeneral) {
+export function selectVisibleItems(items, filter, query, searchHits, nowMs = Date.now()) {
+    const parsed = parseSearchQuery(query);
+    const filtered = filterItems(items, filter, nowMs, parsed.tags);
+    return applySearchAndSort(filtered, parsed.text, searchHits);
+}
+export function filterProjectsForSidebar(projects, byProjectCount, projectQuery, selectedProjectId, expanded, limit = PROJECT_COLLAPSE_LIMIT) {
+    const sorted = [
+        ...projects
+    ].sort((a, b)=>{
+        const ca = byProjectCount[a.id] ?? 0;
+        const cb = byProjectCount[b.id] ?? 0;
+        return cb - ca || projectDisplayName(a.id, a.name).localeCompare(projectDisplayName(b.id, b.name));
+    });
+    const q = projectQuery.trim().toLowerCase();
+    const matched = q ? sorted.filter((p)=>{
+        const label = projectDisplayName(p.id, p.name).toLowerCase();
+        return label.includes(q) || p.id.toLowerCase().includes(q);
+    }) : sorted;
+    const showSearch = projects.length > limit;
+    if (q || expanded || matched.length <= limit) {
         return {
-            kind: "softLimit",
-            message: `非项目记忆已有 ${generalActive} 条（建议 ≤ ${limits.softGeneral} 条），可以归档或合并一部分`,
-            actionLabel: "查看非项目",
-            targetScope: {
-                type: "general"
-            }
+            visible: matched,
+            total: matched.length,
+            hiddenCount: 0,
+            showSearch
         };
     }
-    const overProject = projects.find((p)=>p.count > limits.softProject);
-    if (overProject) {
-        return {
-            kind: "softLimit",
-            message: `「${overProject.name ?? overProject.id}」已有 ${overProject.count} 条活跃记忆（建议 ≤ ${limits.softProject} 条）`,
-            actionLabel: "查看该项目",
-            targetScope: {
-                type: "project",
-                project: overProject.id
-            }
-        };
-    }
-    if (filter.status !== "stale") {
-        const staleCount = items.filter((i)=>isStaleItem(i, nowMs)).length;
-        if (staleCount > 0) {
-            return {
-                kind: "stale",
-                message: `有 ${staleCount} 条活跃记忆已超过 ${STALE_DAYS} 天没用过`,
-                actionLabel: "筛出整理"
-            };
-        }
-    }
-    return null;
-}
-export function formatRelativeTime(iso, nowMs = Date.now()) {
-    if (!iso) return "从未";
-    const ts = Date.parse(iso);
-    if (!Number.isFinite(ts)) return iso;
-    const diffSec = Math.floor((nowMs - ts) / 1000);
-    if (diffSec < 0) return "刚刚";
-    if (diffSec < 60) return "刚刚";
-    const diffMin = Math.floor(diffSec / 60);
-    if (diffMin < 60) return `${diffMin} 分钟前`;
-    const diffHour = Math.floor(diffMin / 60);
-    if (diffHour < 24) return `${diffHour} 小时前`;
-    const diffDay = Math.floor(diffHour / 24);
-    if (diffDay === 1) return "昨天";
-    if (diffDay < 30) return `${diffDay} 天前`;
-    const diffMonth = Math.floor(diffDay / 30);
-    if (diffMonth < 12) return `${diffMonth} 个月前`;
-    const d = new Date(ts);
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
-export function formatAbsoluteTime(iso) {
-    if (!iso) return "";
-    const ts = Date.parse(iso);
-    if (!Number.isFinite(ts)) return iso;
-    const d = new Date(ts);
-    const pad = (n)=>String(n).padStart(2, "0");
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-export function formatBudgetNotice(budget, memoryChars = 0) {
-    const remaining = Math.max(0, budget.limit - budget.used);
-    if (budget.used > budget.limit) {
-        return {
-            level: "danger",
-            text: `开场带入已超出上限（已用 ${budget.used} / ${budget.limit} 字，剩余 0 字），超出部分对话开头不会带入`
-        };
-    }
-    if (remaining < 220 || memoryChars > 0 && budget.used + memoryChars > budget.limit) {
-        return {
-            level: "warn",
-            text: `开场带入接近上限（已用 ${budget.used} / ${budget.limit} 字，还剩 ${remaining} 字），再开可能带不下`
-        };
+    const visible = matched.slice(0, limit);
+    if (selectedProjectId && !visible.some((p)=>p.id === selectedProjectId)) {
+        const sel = matched.find((p)=>p.id === selectedProjectId);
+        if (sel) visible[limit - 1] = sel;
     }
     return {
-        level: "ok",
-        text: `已开启开场带入 · 当前预算 ${budget.used} / ${budget.limit} 字（还剩 ${remaining} 字）`
+        visible,
+        total: matched.length,
+        hiddenCount: Math.max(0, matched.length - visible.length),
+        showSearch
     };
 }
-export function renderMarkdownPreview(body, titleLookup) {
-    const lines = body.replace(/\r\n/g, "\n").split("\n");
-    const out = [];
-    let inCode = false;
-    let inList = false;
-    const inline = (raw)=>{
-        let s = esc(raw);
-        s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
-        s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-        s = s.replace(/\[\[(m-[0-9a-z]{6})\]\]/g, (_all, id)=>{
-            const title = titleLookup(id);
-            const label = title ? esc(title) : id;
-            return `<button type="button" class="wiki-link" data-jump-id="${id}" title="跳转到 ${id}">${label}</button>`;
-        });
-        return s;
-    };
-    for (const line of lines){
-        if (line.trimStart().startsWith("```")) {
-            if (inList) {
-                out.push("</ul>");
-                inList = false;
-            }
-            if (!inCode) {
-                out.push("<pre><code>");
-                inCode = true;
-            } else {
-                out.push("</code></pre>");
-                inCode = false;
-            }
-            continue;
-        }
-        if (inCode) {
-            out.push(`${esc(line)}\n`);
-            continue;
-        }
-        const listMatch = /^\s*[-*]\s+(.*)$/.exec(line);
-        if (listMatch) {
-            if (!inList) {
-                out.push("<ul>");
-                inList = true;
-            }
-            out.push(`<li>${inline(listMatch[1] ?? "")}</li>`);
-            continue;
-        }
-        if (inList) {
-            out.push("</ul>");
-            inList = false;
-        }
-        const hMatch = /^(#{1,3})\s+(.*)$/.exec(line);
-        if (hMatch) {
-            const lvl = Math.min(4, (hMatch[1]?.length ?? 1) + 2);
-            out.push(`<h${lvl}>${inline(hMatch[2] ?? "")}</h${lvl}>`);
-            continue;
-        }
-        if (!line.trim()) {
-            out.push('<div class="md-gap"></div>');
-            continue;
-        }
-        out.push(`<p>${inline(line)}</p>`);
+export function filterTagsForSidebar(tags, tagQuery, expanded, limit = TAG_COLLAPSE_LIMIT) {
+    const q = tagQuery.trim().replace(/^#+/, "").toLowerCase();
+    const matched = q ? tags.filter((t)=>t.tag.toLowerCase().includes(q)) : tags;
+    if (q || expanded || matched.length <= limit) {
+        return {
+            visible: matched,
+            total: matched.length,
+            hiddenCount: 0
+        };
     }
-    if (inList) out.push("</ul>");
-    if (inCode) out.push("</code></pre>");
-    return out.join("");
+    const selected = matched.filter((t)=>t.selected);
+    const rest = matched.filter((t)=>!t.selected);
+    const visible = [
+        ...selected,
+        ...rest.slice(0, Math.max(0, limit - selected.length))
+    ];
+    return {
+        visible,
+        total: matched.length,
+        hiddenCount: Math.max(0, matched.length - visible.length)
+    };
 }
-export function hasActiveFilters(filter) {
-    return filter.scope.type !== "all" || filter.kind !== "all" || filter.tag !== null || filter.source !== "all" || filter.status !== "active" || filter.peerOnly;
+export function buildActiveFilterChips(filter, projects, query = "") {
+    const chips = [];
+    if (filter.scope.type === "general") {
+        chips.push({
+            kind: "scope",
+            value: "general",
+            label: "非项目"
+        });
+    } else if (filter.scope.type === "project") {
+        const p = projects.find((x)=>x.id === filter.scope.project);
+        chips.push({
+            kind: "scope",
+            value: filter.scope.project,
+            label: projectDisplayName(filter.scope.project, p?.name)
+        });
+    }
+    if (filter.status === "archived") chips.push({
+        kind: "status",
+        value: "archived",
+        label: "已归档"
+    });
+    else if (filter.status === "stale") chips.push({
+        kind: "status",
+        value: "stale",
+        label: "90 天没用过"
+    });
+    if (filter.kind !== "all") chips.push({
+        kind: "kind",
+        value: filter.kind,
+        label: KIND_LABELS[filter.kind]
+    });
+    if (filter.source === "owner") chips.push({
+        kind: "source",
+        value: "owner",
+        label: "我写的"
+    });
+    else if (filter.source === "agent") chips.push({
+        kind: "source",
+        value: "agent",
+        label: "AI 写的"
+    });
+    if (filter.peerOnly) chips.push({
+        kind: "peerOnly",
+        value: "1",
+        label: "可对外"
+    });
+    const parsed = parseSearchQuery(query);
+    for (const t of effectiveTags(filter, parsed.tags)){
+        chips.push({
+            kind: "tag",
+            value: t,
+            label: `#${t}`
+        });
+    }
+    return chips;
+}
+export function computeOrganizeNotice(items, projects, limits, filter, nowMs = Date.now()) {
+    return computeOrganizeNoticeByStatus(items, projects, limits, filter.status, nowMs);
+}
+export function hasActiveFilters(filter, queryTags = []) {
+    return filter.scope.type !== "all" || filter.kind !== "all" || filter.tags.length > 0 || queryTags.length > 0 || filter.source !== "all" || filter.status !== "active" || filter.peerOnly;
 }
 export function defaultFilter() {
     return {
@@ -316,7 +379,7 @@ export function defaultFilter() {
             type: "all"
         },
         kind: "all",
-        tag: null,
+        tags: [],
         source: "all",
         status: "active",
         peerOnly: false

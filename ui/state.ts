@@ -51,7 +51,12 @@ export interface AppState {
   filter: FilterState;
   query: string;
   searchHits: SearchHit[] | null;
+  projectQuery: string;
+  projectsExpanded: boolean;
+  tagQuery: string;
+  tagsExpanded: boolean;
   listLoading: boolean;
+  listError: string | null;
   selectedId: string | null;
   record: MemoryRecord | null;
   backlinks: Backlink[];
@@ -59,6 +64,7 @@ export interface AppState {
   draft: DraftMemory | null;
   previewMode: boolean;
   detailLoading: boolean;
+  detailError: string | null;
   saving: boolean;
   error: string | null;
   remoteStale: boolean;
@@ -77,7 +83,12 @@ export function createInitialState(): AppState {
     filter: defaultFilter(),
     query: "",
     searchHits: null,
+    projectQuery: "",
+    projectsExpanded: false,
+    tagQuery: "",
+    tagsExpanded: false,
     listLoading: true,
+    listError: null,
     selectedId: null,
     record: null,
     backlinks: [],
@@ -85,6 +96,7 @@ export function createInitialState(): AppState {
     draft: null,
     previewMode: false,
     detailLoading: false,
+    detailError: null,
     saving: false,
     error: null,
     remoteStale: false,
@@ -136,7 +148,7 @@ export function createNewDraft(filter: FilterState, projects: ProjectSummary[]):
     customScope: false,
     customProjectId: "",
     customProjectName: "",
-    tags: filter.tag ? [filter.tag] : [],
+    tags: [...filter.tags],
     links: [],
     autoload: false,
     // 项目记忆默认 peer，非项目默认 private（adr-027 §5.4）

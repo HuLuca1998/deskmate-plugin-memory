@@ -2,12 +2,12 @@
  * 「记忆」页全部后台读写动作（list / detail / search / create / patch / setStatus / remove / revert / renameTag / export / import）。
  */
 import {
-  applySearchAndSort,
   charCount,
   deriveProjects,
-  filterItems,
   formatBudgetNotice,
   normalizeTag,
+  parseSearchQuery,
+  selectVisibleItems,
 } from "./logic.ts";
 import type { MemoryClient } from "./rpc.ts";
 import { draftFromRecord, resolveDraftScope, type AppState } from "./state.ts";
@@ -16,7 +16,6 @@ import {
   type ExportFile,
   type MemoryListItem,
   type Scope,
-  type SearchHit,
 } from "./types.ts";
 
 export interface ActionDeps {
@@ -33,41 +32,23 @@ export function createActions(deps: ActionDeps) {
   let searchSeq = 0;
   let detailSeq = 0;
 
-  const visibleItems = (): MemoryListItem[] => {
-    const filtered = filterItems(state.items, state.filter);
-    return applySearchAndSort(filtered, state.query, state.searchHits);
-  };
+  const visibleItems = (): MemoryListItem[] =>
+    selectVisibleItems(state.items, state.filter, state.query, state.searchHits);
 
-  async function runSearch(query: string): Promise<void> {
+  async function runSearch(rawQuery: string): Promise<void> {
     const client = getClient();
-    if (!client) return;
-    const q = query.trim();
+    const parsed = parseSearchQuery(rawQuery);
     const seq = ++searchSeq;
-    if (!q || state.filter.status === "archived") {
+    if (!parsed.text) {
       state.searchHits = null;
       renderList();
       return;
     }
+    if (!client) return;
     try {
-      let hits: SearchHit[] = [];
-      if (state.filter.scope.type === "project") {
-        hits = (await client.search(q, state.filter.scope.project)).hits;
-      } else if (state.filter.scope.type === "general") {
-        hits = (await client.search(q)).hits;
-      } else {
-        const calls = [client.search(q), ...state.projects.map((p) => client.search(q, p.id))];
-        const results = await Promise.all(calls);
-        const best = new Map<string, SearchHit>();
-        for (const r of results) {
-          for (const h of r.hits) {
-            const prev = best.get(h.id);
-            if (!prev || h.score > prev.score) best.set(h.id, h);
-          }
-        }
-        hits = [...best.values()];
-      }
+      const res = await client.search(parsed.text);
       if (seq !== searchSeq) return;
-      state.searchHits = hits;
+      state.searchHits = Array.isArray(res.hits) ? res.hits : [];
       renderList();
     } catch (e) {
       if (seq !== searchSeq) return;
@@ -82,6 +63,7 @@ export function createActions(deps: ActionDeps) {
     state.selectedId = id;
     state.previewMode = false;
     state.error = null;
+    state.detailError = null;
     state.remoteStale = false;
     state.budget = null;
     state.detailLoading = true;
@@ -97,18 +79,24 @@ export function createActions(deps: ActionDeps) {
       state.versions = res.versions;
       state.draft = draftFromRecord(res.memory, res.links);
       state.detailLoading = false;
+      state.detailError = null;
       renderDetail();
     } catch (e) {
       if (seq !== detailSeq) return;
       state.detailLoading = false;
-      state.error = e instanceof Error ? e.message : "读取详情失败";
+      state.detailError = e instanceof Error ? e.message : "读取详情失败";
       renderDetail();
     }
   }
 
-  async function loadList(selectFirst = false): Promise<void> {
+  async function loadList(selectFirst = false, showSkeleton = false): Promise<void> {
     const client = getClient();
     if (!client) return;
+    if (showSkeleton || state.items.length === 0) {
+      state.listLoading = true;
+      state.listError = null;
+      renderList();
+    }
     try {
       const res = await client.list();
       state.items = res.items;
@@ -116,8 +104,9 @@ export function createActions(deps: ActionDeps) {
       state.tagMap = res.tags;
       state.limits = res.limits ?? DEFAULT_LIMITS;
       state.listLoading = false;
+      state.listError = null;
 
-      if (state.query.trim()) {
+      if (parseSearchQuery(state.query).text) {
         await runSearch(state.query);
       } else {
         state.searchHits = null;
@@ -134,11 +123,14 @@ export function createActions(deps: ActionDeps) {
         state.draft = null;
         state.mobileView = "list";
         renderDetail();
+      } else if (!state.selectedId && state.draft?.mode !== "create") {
+        renderDetail();
       }
     } catch (e) {
       state.listLoading = false;
-      toast(e instanceof Error ? e.message : "读取记忆列表失败", "danger");
+      state.listError = e instanceof Error ? e.message : "读取记忆列表失败";
       renderList();
+      renderDetail();
     }
   }
 
@@ -154,6 +146,18 @@ export function createActions(deps: ActionDeps) {
         state.filter.scope = { type: "all" };
       } else if (state.filter.scope.type === "general" && target.scope !== "general") {
         state.filter.scope = { type: "all" };
+      }
+      if (state.filter.kind !== "all" && target.kind !== state.filter.kind) {
+        state.filter.kind = "all";
+      }
+      if (state.filter.source !== "all" && target.by !== state.filter.source) {
+        state.filter.source = "all";
+      }
+      if (state.filter.peerOnly && target.share !== "peer") {
+        state.filter.peerOnly = false;
+      }
+      if (state.filter.tags.some((t) => !target.tags.includes(t))) {
+        state.filter.tags = [];
       }
     }
     await selectMemory(id, true);
@@ -343,7 +347,9 @@ export function createActions(deps: ActionDeps) {
     if (to === from) return;
     try {
       const res = await client.renameTag(from, to);
-      if (state.filter.tag === from) state.filter.tag = to;
+      if (state.filter.tags.includes(from)) {
+        state.filter.tags = [...new Set(state.filter.tags.map((t) => (t === from ? to : t)))];
+      }
       toast(`已更新 ${res.changed} 条记忆的标签`, "ok");
       await loadList(false);
       if (state.selectedId && !state.draft?.dirty) await selectMemory(state.selectedId, false);

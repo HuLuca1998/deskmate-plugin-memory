@@ -38,6 +38,20 @@ export class MemoryStore {
         if (!m || !this.visible(m, o)) throw new InputError(`No memory ${id}.`);
         return m;
     }
+    rank(query, limit = 500) {
+        const q = query.trim();
+        if (!q) return [];
+        const now = this.now();
+        const out = [];
+        for (const m of this.memories.values()){
+            const s = this.index.score(m.id, q);
+            if (s > 0) out.push({
+                id: m.id,
+                score: s * recencyBoost(m, now)
+            });
+        }
+        return out.sort((a, b)=>b.score - a.score).slice(0, limit);
+    }
     search(input, o) {
         const now = this.now();
         const q = input.query?.trim() ?? "";

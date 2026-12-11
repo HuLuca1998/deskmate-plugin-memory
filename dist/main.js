@@ -48,19 +48,10 @@ export async function activate(ctx) {
         revert: (a)=>owner.revert(store, a),
         renameTag: (a)=>owner.renameTag(store, a),
         search: (a)=>{
-            const r = a ?? {};
-            const o = {
-                audience: "owner",
-                ...typeof r.project === "string" ? {
-                    project: r.project
-                } : {}
+            const q = a?.query;
+            return {
+                hits: store.rank(typeof q === "string" ? q.slice(0, 500) : "")
             };
-            return store.search({
-                ...typeof r.query === "string" ? {
-                    query: r.query.slice(0, 500)
-                } : {},
-                limit: 20
-            }, o);
         },
         export: ()=>({
                 files: exportFiles(store)
