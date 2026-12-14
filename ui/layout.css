@@ -16,7 +16,7 @@
 
 .col-filters {
   background: var(--surface-tool);
-  border-right: 1px solid var(--border-strong);
+  border-right: 1px solid var(--hairline);
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -32,7 +32,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--hairline);
   flex-shrink: 0;
 }
 
@@ -381,7 +381,7 @@
     display: none;
     height: auto;
     border-right: 0;
-    border-bottom: 1px solid var(--border-strong);
+    border-bottom: 1px solid var(--hairline);
     max-height: 46vh;
     flex-shrink: 0;
   }

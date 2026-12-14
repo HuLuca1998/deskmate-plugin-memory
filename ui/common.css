@@ -546,3 +546,9 @@ textarea:focus-visible {
   .skel-bar, .skel-nav, .skel-pill { animation: dm-breathe 1.8s ease-in-out infinite !important; }
   .icon-btn:active, .text-btn:active { transform: none !important; }
 }
+
+/* 结构分隔线（栏与栏、头与身）：用宿主的 --group-ring 发丝线，和 Deskmate 主界面一样轻；
+   单独打开没有宿主变量时退回 --border */
+:root {
+  --hairline: var(--group-ring, var(--border));
+}
