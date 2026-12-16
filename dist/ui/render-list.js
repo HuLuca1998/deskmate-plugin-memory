@@ -13,7 +13,6 @@ export function renderShell() {
 
     <section class="col-list" aria-label="记忆列表">
       <div class="list-toolbar">
-        <button type="button" class="icon-btn mobile-filter-btn" id="toggle-filters-btn" title="展开或收起筛选" aria-label="展开或收起筛选">${ICONS.filter}</button>
         <div class="search-box">
           <span class="search-ic">${ICONS.search}</span>
           <input id="search-input" type="search" placeholder="搜索记忆或 #标签…" autocomplete="off" aria-label="搜索记忆" />
@@ -67,7 +66,7 @@ export function renderTagsListItems(facets, tagQuery, tagsExpanded) {
     }
     const rows = view.visible.map(({ tag, count, selected })=>`
       <div class="tag-row">
-        <button type="button" class="nav-item tag-nav ${selected ? "tag-selected" : ""} ${count === 0 && !selected ? "is-zero" : ""}" data-filter-tag="${esc(tag)}" aria-pressed="${selected}" title="#${esc(tag)}">
+        <button type="button" class="nav-item ${selected ? "tag-selected" : ""} ${count === 0 && !selected ? "is-zero" : ""}" data-filter-tag="${esc(tag)}" aria-pressed="${selected}" title="#${esc(tag)}">
           <span class="nav-icon">${selected ? ICONS.check : ICONS.tag}</span>
           <span class="nav-text">#${esc(tag)}</span>
           <span class="nav-count num">${count}</span>
@@ -117,7 +116,6 @@ export function renderFilters(input) {
     const facets = input.facets ?? computeFacetCounts(items, projects, filter, query, searchHits);
     const scopeActive = (t)=>filter.scope.type === t;
     const showProjectSearch = projects.length > PROJECT_COLLAPSE_LIMIT;
-    const kindTotal = KINDS.reduce((acc, k)=>acc + facets.byKind[k], 0);
     const kindRows = KINDS.map((k)=>{
         const count = facets.byKind[k];
         const active = filter.kind === k;
@@ -129,8 +127,6 @@ export function renderFilters(input) {
       </button>`;
     }).join("");
     const hasTags = facets.tags.length > 0;
-    const hasAnyStatusExtra = facets.status.archived > 0 || facets.status.stale > 0 || filter.status !== "active";
-    const hasSourceSplit = facets.bySource.owner > 0 || facets.bySource.agent > 0 || filter.source !== "all";
     return `
     <div class="filter-group">
       <div class="filter-label-row">
@@ -162,7 +158,7 @@ export function renderFilters(input) {
       </button>
     </div>
 
-    <div class="filter-group ${hasAnyStatusExtra ? "" : "is-collapsed-group"}">
+    <div class="filter-group">
       <div class="filter-label">状态</div>
       <button type="button" class="nav-item ${filter.status === "active" ? "active" : ""} ${facets.status.active === 0 && filter.status !== "active" ? "is-zero" : ""}" data-filter-status="active">
         <span class="nav-text">活跃</span>
@@ -179,7 +175,7 @@ export function renderFilters(input) {
       </button>
     </div>
 
-    <div class="filter-group ${kindTotal === 0 && filter.kind === "all" ? "is-collapsed-group" : ""}">
+    <div class="filter-group">
       <div class="filter-label">种类</div>
       <button type="button" class="nav-item ${filter.kind === "all" ? "active" : ""}" data-filter-kind="all">
         <span class="nav-text">全部种类</span>
@@ -188,7 +184,7 @@ export function renderFilters(input) {
       ${kindRows}
     </div>
 
-    <div class="filter-group ${hasSourceSplit ? "" : "is-collapsed-group"}">
+    <div class="filter-group">
       <div class="filter-label">来源</div>
       <button type="button" class="nav-item ${filter.source === "all" ? "active" : ""}" data-filter-source="all">
         <span class="nav-text">全部来源</span>
@@ -237,7 +233,7 @@ export function renderListSubbar(filter, projects, count, query) {
             <button type="button" class="chip-remove-btn" data-remove-chip-kind="${ch.kind}" data-remove-chip-value="${esc(ch.value)}" title="移除筛选：${esc(ch.label)}" aria-label="移除筛选：${esc(ch.label)}">${ICONS.closeSm}</button>
           </span>`).join("")}
       </div>
-      ${chips.length > 0 || parsed.text ? `<button type="button" class="icon-btn xs" data-reset-all="1" title="清除全部筛选与搜索" aria-label="清除全部筛选与搜索">${ICONS.close}</button>` : ""}
+      <button type="button" class="icon-btn xs" data-reset-all="1" title="清除全部筛选与搜索" aria-label="清除全部筛选与搜索">${ICONS.close}</button>
     </div>
   `;
 }
@@ -359,7 +355,7 @@ export function renderListItems(input) {
           <div class="mem-row-meta">
             <div class="mem-row-tags">
               <span class="kind-pill" data-kind="${item.kind}">${KIND_SHORT[item.kind]}</span>
-              ${projLabel ? `<span class="tag-pill project-pill">${esc(projLabel)}</span>` : ""}
+              ${projLabel ? `<span class="tag-pill">${esc(projLabel)}</span>` : ""}
               ${visibleTags.map((t)=>`<span class="tag-pill ${activeTags.has(t) ? "tag-hit" : ""}">#${esc(t)}</span>`).join("")}
               ${extraTags > 0 ? `<span class="tag-pill num">+${extraTags}</span>` : ""}
             </div>

@@ -22,12 +22,6 @@ import {
 const OWNER = { by: "owner" as const };
 const ALL: Origin = { audience: "owner" };
 
-/** 主人能看到所有项目的：拿某条自己的项目当来处 */
-const originFor = (m: Memory): Origin =>
-  m.scope.type === "project"
-    ? { audience: "owner", project: m.scope.project }
-    : ALL;
-
 function mustGet(store: MemoryStore, id: unknown): Memory {
   const m = store.memories.get(memoryId(id));
   if (!m) throw new InputError("没有这条记忆");
@@ -221,5 +215,3 @@ export async function renameTag(store: MemoryStore, raw: unknown) {
   }
   return { changed: n };
 }
-
-export { originFor };

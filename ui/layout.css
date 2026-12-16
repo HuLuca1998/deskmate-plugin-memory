@@ -1,5 +1,5 @@
 /**
- * 「记忆」页三栏骨架、左栏筛选与响应式布局；三栏撑满整块面板高度，各栏独立滚动；窄屏（≤720px）叠成一栏。
+ * 「记忆」页三栏骨架、左栏筛选与桌面窄窗适配；三栏撑满整块面板高度，各栏独立滚动。
  */
 
 .app-shell {
@@ -212,12 +212,10 @@
   color: var(--text-placeholder);
 }
 
-@media (hover: hover) and (pointer: fine) {
-  .nav-item:hover {
-    background: var(--secondary);
-    color: var(--foreground);
-    opacity: 1;
-  }
+.nav-item:hover {
+  background: var(--secondary);
+  color: var(--foreground);
+  opacity: 1;
 }
 
 .nav-item:active {
@@ -251,12 +249,10 @@
   color: var(--primary-text);
 }
 
-@media (hover: hover) and (pointer: fine) {
-  .nav-item.peer-toggle.active:hover,
-  .nav-item.tag-selected:hover {
-    background: var(--primary-hover);
-    color: var(--primary-text);
-  }
+.nav-item.peer-toggle.active:hover,
+.nav-item.tag-selected:hover {
+  background: var(--primary-hover);
+  color: var(--primary-text);
 }
 
 .tag-row {
@@ -277,12 +273,6 @@
 .tag-row:hover .tag-rename-btn,
 .tag-row:focus-within .tag-rename-btn {
   opacity: 1;
-}
-
-@media (hover: none), (pointer: coarse) {
-  .tag-rename-btn {
-    opacity: 1;
-  }
 }
 
 /* 左侧栏骨架占位 */
@@ -351,69 +341,12 @@
   color: var(--muted-foreground);
 }
 
-/* —— 中屏（721px–960px）：紧凑三栏 —— */
-@media (max-width: 960px) and (min-width: 721px) {
+/* —— 窄窗（≤960px）：紧凑三栏 —— */
+@media (max-width: 960px) {
   .app-shell {
     grid-template-columns: 184px 256px minmax(0, 1fr);
   }
   .search-kbd {
     display: none;
-  }
-}
-
-/* —— 窄屏（≤720px）：叠成一栏 —— */
-@media (max-width: 720px) {
-  .app-shell {
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-  }
-
-  .mobile-filter-btn {
-    display: inline-flex;
-  }
-
-  .search-kbd {
-    display: none;
-  }
-
-  .col-filters {
-    display: none;
-    height: auto;
-    border-right: 0;
-    border-bottom: 1px solid var(--hairline);
-    max-height: 46vh;
-    flex-shrink: 0;
-  }
-
-  .app-shell[data-filters-open="true"] .col-filters {
-    display: flex;
-  }
-
-  .col-list {
-    border-right: 0;
-    flex: 1;
-    height: auto;
-    min-height: 0;
-  }
-
-  .app-shell .col-detail {
-    display: none;
-    flex: 1;
-    height: auto;
-    min-height: 0;
-  }
-
-  .app-shell[data-mobile-view="detail"] .col-filters,
-  .app-shell[data-mobile-view="detail"] .col-list {
-    display: none;
-  }
-
-  .app-shell[data-mobile-view="detail"] .col-detail {
-    display: flex;
-  }
-
-  .app-shell[data-mobile-view="detail"] .mobile-back-btn {
-    display: inline-flex;
   }
 }

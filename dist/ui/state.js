@@ -27,9 +27,7 @@ export function createInitialState() {
         error: null,
         remoteStale: false,
         budget: null,
-        modal: null,
-        filtersOpen: false,
-        mobileView: "list"
+        modal: null
     };
 }
 export function draftFromRecord(m, links) {
@@ -60,7 +58,8 @@ export function draftFromRecord(m, links) {
     };
 }
 export function createNewDraft(filter, projects) {
-    const curProject = filter.scope.type === "project" ? projects.find((p)=>p.id === filter.scope.project) : undefined;
+    const projectId = filter.scope.type === "project" ? filter.scope.project : null;
+    const curProject = projectId ? projects.find((p)=>p.id === projectId) : undefined;
     const scope = curProject ? {
         type: "project",
         project: curProject.id,

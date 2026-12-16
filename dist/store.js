@@ -1,6 +1,6 @@
 import { SearchIndex, recencyBoost } from "./search.js";
 import { LIMITS } from "./types.js";
-import { chars, InputError, kindOf, linksOf, memoryId, mergeLinks, rec, rejectSecrets, tagsOf, text } from "./validate.js";
+import { InputError, kindOf, linksOf, memoryId, mergeLinks, rec, rejectSecrets, tagsOf, text } from "./validate.js";
 const RECEIPTS_KEPT = 200;
 const nowIso = (now)=>new Date(now).toISOString();
 export class MemoryStore {
@@ -390,4 +390,3 @@ export function readMemory(v) {
         status: m.status === "archived" ? "archived" : "active"
     };
 }
-export { chars };

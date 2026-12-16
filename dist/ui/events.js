@@ -7,7 +7,7 @@ function isEditableTarget(el) {
     return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
 }
 export function bindAppEvents(deps) {
-    const { appEl, fileInput, state, actions, renderSidebarAndList, renderProjectsSlotOnly, renderTagsSlotOnly, renderDetail, renderModal, syncShellAttrs, startCreate, reboot, toast } = deps;
+    const { appEl, fileInput, state, actions, renderSidebarAndList, renderProjectsSlotOnly, renderTagsSlotOnly, renderDetail, renderModal, startCreate, reboot, toast } = deps;
     let searchTimer;
     const setSearchValue = (val)=>{
         state.query = val;
@@ -21,13 +21,26 @@ export function bindAppEvents(deps) {
         renderSidebarAndList();
     };
     const focusSearch = ()=>{
-        if (state.mobileView === "detail") {
-            state.mobileView = "list";
-            syncShellAttrs();
-        }
         const input = document.getElementById("search-input");
         input?.focus();
         input?.select();
+    };
+    const stripQueryTag = (tag)=>{
+        const cleaned = removeQueryTag(state.query, tag);
+        if (cleaned !== state.query) {
+            setSearchValue(cleaned);
+            if (!parseSearchQuery(cleaned).text) state.searchHits = null;
+        }
+    };
+    const clearMiniFilter = (kind, refocus)=>{
+        const inputId = kind === "project" ? "project-filter-input" : "tag-filter-input";
+        if (kind === "project") state.projectQuery = "";
+        else state.tagQuery = "";
+        const input = document.getElementById(inputId);
+        if (input) input.value = "";
+        if (kind === "project") renderProjectsSlotOnly();
+        else renderTagsSlotOnly();
+        if (refocus) input?.focus();
     };
     const updateLiveCounter = (field, value)=>{
         if (!state.draft) return;
@@ -69,11 +82,7 @@ export function bindAppEvents(deps) {
         else if (kind === "peerOnly") state.filter.peerOnly = false;
         else if (kind === "tag") {
             state.filter.tags = state.filter.tags.filter((t)=>t !== value);
-            const cleaned = removeQueryTag(state.query, value);
-            if (cleaned !== state.query) {
-                setSearchValue(cleaned);
-                if (!parseSearchQuery(cleaned).text) state.searchHits = null;
-            }
+            stripQueryTag(value);
         }
         renderSidebarAndList();
     };
@@ -94,37 +103,18 @@ export function bindAppEvents(deps) {
         }
         if (btn.id === "retry-boot-btn") return reboot();
         if (btn.id === "retry-list-btn") return void actions.loadList(true, true);
-        if (btn.id === "retry-detail-btn" && state.selectedId) return void actions.selectMemory(state.selectedId, false);
+        if (btn.id === "retry-detail-btn" && state.selectedId) return void actions.selectMemory(state.selectedId);
         if (btn.id === "confirm-delete-btn") return void actions.confirmPermanentDelete();
         if (btn.id === "confirm-rename-tag-btn") {
             const input = document.getElementById("rename-tag-input");
             return void actions.confirmRenameTag(input?.value ?? "");
         }
-        if (btn.id === "toggle-filters-btn") {
-            state.filtersOpen = !state.filtersOpen;
-            syncShellAttrs();
-            return;
-        }
         if (btn.id === "create-btn" || btn.dataset.startCreate === "1") return startCreate();
         if (btn.id === "export-btn") return void actions.handleExport();
         if (btn.id === "import-btn") return fileInput.click();
         if (btn.id === "clear-search-btn") return clearSearch();
-        if (btn.id === "clear-project-filter-btn") {
-            state.projectQuery = "";
-            const input = document.getElementById("project-filter-input");
-            if (input) input.value = "";
-            renderProjectsSlotOnly();
-            input?.focus();
-            return;
-        }
-        if (btn.id === "clear-tag-filter-btn") {
-            state.tagQuery = "";
-            const input = document.getElementById("tag-filter-input");
-            if (input) input.value = "";
-            renderTagsSlotOnly();
-            input?.focus();
-            return;
-        }
+        if (btn.id === "clear-project-filter-btn") return clearMiniFilter("project", true);
+        if (btn.id === "clear-tag-filter-btn") return clearMiniFilter("tag", true);
         if (btn.dataset.toggleProjectsExpand === "1") {
             state.projectsExpanded = !state.projectsExpanded;
             renderProjectsSlotOnly();
@@ -178,11 +168,7 @@ export function bindAppEvents(deps) {
             const inQuery = parseSearchQuery(state.query).tags.includes(t);
             if (inFilter || inQuery) {
                 state.filter.tags = state.filter.tags.filter((x)=>x !== t);
-                if (inQuery) {
-                    const cleaned = removeQueryTag(state.query, t);
-                    setSearchValue(cleaned);
-                    if (!parseSearchQuery(cleaned).text) state.searchHits = null;
-                }
+                if (inQuery) stripQueryTag(t);
             } else {
                 state.filter.tags = [
                     ...state.filter.tags,
@@ -215,12 +201,7 @@ export function bindAppEvents(deps) {
             renderSidebarAndList();
             return;
         }
-        if (btn.dataset.selectId) return void actions.selectMemory(btn.dataset.selectId, true);
-        if (btn.dataset.mobileBack === "1") {
-            state.mobileView = "list";
-            syncShellAttrs();
-            return;
-        }
+        if (btn.dataset.selectId) return void actions.selectMemory(btn.dataset.selectId);
         if (btn.dataset.jumpId) return void actions.jumpToMemory(btn.dataset.jumpId);
         if (btn.dataset.copyRef) {
             const ref = `[[${btn.dataset.copyRef}]]`;
@@ -236,8 +217,7 @@ export function bindAppEvents(deps) {
         if (btn.id === "discard-btn") {
             if (state.draft?.mode === "create") {
                 state.draft = null;
-                state.mobileView = "list";
-                if (state.selectedId) void actions.selectMemory(state.selectedId, false);
+                if (state.selectedId) void actions.selectMemory(state.selectedId);
                 else {
                     renderSidebarAndList();
                     renderDetail();
@@ -250,7 +230,7 @@ export function bindAppEvents(deps) {
             }
             return;
         }
-        if (btn.id === "reload-detail-btn" && state.selectedId) return void actions.selectMemory(state.selectedId, false);
+        if (btn.id === "reload-detail-btn" && state.selectedId) return void actions.selectMemory(state.selectedId);
         if (btn.id === "archive-toggle-btn" || btn.id === "restore-inline-btn") return void actions.toggleArchive();
         if (btn.id === "delete-btn" && state.record) {
             state.modal = {
@@ -411,16 +391,12 @@ export function bindAppEvents(deps) {
             const active = document.activeElement;
             if (active?.id === "project-filter-input" && state.projectQuery) {
                 ev.preventDefault();
-                state.projectQuery = "";
-                active.value = "";
-                renderProjectsSlotOnly();
+                clearMiniFilter("project", false);
                 return;
             }
             if (active?.id === "tag-filter-input" && state.tagQuery) {
                 ev.preventDefault();
-                state.tagQuery = "";
-                active.value = "";
-                renderTagsSlotOnly();
+                clearMiniFilter("tag", false);
                 return;
             }
             if (state.query && (active?.id === "search-input" || !isEditableTarget(active))) {

@@ -8,10 +8,6 @@ const OWNER = {
 const ALL = {
     audience: "owner"
 };
-const originFor = (m)=>m.scope.type === "project" ? {
-        audience: "owner",
-        project: m.scope.project
-    } : ALL;
 function mustGet(store, id) {
     const m = store.memories.get(memoryId(id));
     if (!m) throw new InputError("没有这条记忆");
@@ -238,4 +234,3 @@ export async function renameTag(store, raw) {
         changed: n
     };
 }
-export { originFor };

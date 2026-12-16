@@ -56,7 +56,7 @@ export function createActions(deps: ActionDeps) {
     }
   }
 
-  async function selectMemory(id: string, switchMobile = true): Promise<void> {
+  async function selectMemory(id: string): Promise<void> {
     const client = getClient();
     if (!client) return;
     const seq = ++detailSeq;
@@ -67,7 +67,6 @@ export function createActions(deps: ActionDeps) {
     state.remoteStale = false;
     state.budget = null;
     state.detailLoading = true;
-    if (switchMobile) state.mobileView = "detail";
     renderList();
     renderDetail();
 
@@ -115,13 +114,12 @@ export function createActions(deps: ActionDeps) {
 
       if (selectFirst && !state.selectedId && state.draft?.mode !== "create") {
         const first = visibleItems()[0];
-        if (first) await selectMemory(first.id, false);
+        if (first) await selectMemory(first.id);
         else renderDetail();
       } else if (state.selectedId && !state.items.some((x) => x.id === state.selectedId)) {
         state.selectedId = null;
         state.record = null;
         state.draft = null;
-        state.mobileView = "list";
         renderDetail();
       } else if (!state.selectedId && state.draft?.mode !== "create") {
         renderDetail();
@@ -160,7 +158,7 @@ export function createActions(deps: ActionDeps) {
         state.filter.tags = [];
       }
     }
-    await selectMemory(id, true);
+    await selectMemory(id);
   }
 
   async function saveDraft(): Promise<void> {
@@ -221,7 +219,7 @@ export function createActions(deps: ActionDeps) {
       const savedBudget = res.budget ?? null;
       state.selectedId = res.memory.id;
       await loadList(false);
-      await selectMemory(res.memory.id, false);
+      await selectMemory(res.memory.id);
       if (savedBudget) {
         state.budget = savedBudget;
         renderDetail();
@@ -295,7 +293,7 @@ export function createActions(deps: ActionDeps) {
       await client.setStatus(state.record.id, nextStatus);
       toast(nextStatus === "archived" ? "已归档" : "已恢复为活跃", "ok");
       await loadList(false);
-      await selectMemory(state.record.id, false);
+      await selectMemory(state.record.id);
     } catch (e) {
       toast(e instanceof Error ? e.message : "操作失败", "danger");
     }
@@ -313,7 +311,6 @@ export function createActions(deps: ActionDeps) {
       state.selectedId = null;
       state.record = null;
       state.draft = null;
-      state.mobileView = "list";
       await loadList(true);
     } catch (e) {
       toast(e instanceof Error ? e.message : "删除失败", "danger");
@@ -327,7 +324,7 @@ export function createActions(deps: ActionDeps) {
       await client.revert(state.record.id, rev);
       toast(`已回退到 v${rev}（旧版仍保留在历史中）`, "ok");
       await loadList(false);
-      await selectMemory(state.record.id, false);
+      await selectMemory(state.record.id);
     } catch (e) {
       toast(e instanceof Error ? e.message : "回退失败", "danger");
     }
@@ -352,7 +349,7 @@ export function createActions(deps: ActionDeps) {
       }
       toast(`已更新 ${res.changed} 条记忆的标签`, "ok");
       await loadList(false);
-      if (state.selectedId && !state.draft?.dirty) await selectMemory(state.selectedId, false);
+      if (state.selectedId && !state.draft?.dirty) await selectMemory(state.selectedId);
     } catch (e) {
       toast(e instanceof Error ? e.message : "改名失败", "danger");
     }

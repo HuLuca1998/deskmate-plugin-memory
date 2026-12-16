@@ -13,9 +13,9 @@ const mutations = [
   ["同事能写", "src/tools.ts", '  if (o.audience === "peer")\n    throw', '  if (false)\n    throw'],
   ["导入不换旧 id", "src/io.ts", "return to ? `[[${to}]]` : all;", "return all;"],
   ["不限写频", "src/store.ts", "if (recent.length >= LIMITS.writesPerMinute)", "if (false)"],
-  ["页面不重发", "ui/rpc.ts", "const retry = setInterval(() => void send(), retryMs);", "const retry = setInterval(() => {}, retryMs);"],
-  ["后台不去重", "src/main.ts", "    if (running.has(id)) return;\n", ""],
-  ["重发不回", "src/main.ts", "    if (done) return reply(id, done);", "    if (done) return;"],
+  ["不听 memory.ready", "ui/rpc.ts", '["memory.changed", "memory.ready"]', '["memory.changed"]'],
+  ["写入不广播 changed", "src/main.ts", "if (mutating.has(op)) changed();", ""],
+  ["启动不广播 ready", "src/main.ts", 'void ctx.broadcast("memory.ready", {}).catch(() => {});', ""],
   ["主人搜不到别的项目", "src/store.ts", "      const s = this.index.score(m.id, q);\n", "      if (!this.visible(m, { audience: \"owner\" })) continue;\n      const s = this.index.score(m.id, q);\n"],
   ["supersedes 不归档旧的", "src/store.ts", 'if (l.rel !== "supersedes") continue;', "continue;"],
 ];

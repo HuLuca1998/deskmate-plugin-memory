@@ -13,7 +13,6 @@ import {
 } from "./format.ts";
 import {
   type FilterState,
-  KINDS,
   type Kind,
   type Limits,
   type MemoryListItem,
@@ -427,8 +426,9 @@ export function buildActiveFilterChips(
   if (filter.scope.type === "general") {
     chips.push({ kind: "scope", value: "general", label: "非项目" });
   } else if (filter.scope.type === "project") {
-    const p = projects.find((x) => x.id === filter.scope.project);
-    chips.push({ kind: "scope", value: filter.scope.project, label: projectDisplayName(filter.scope.project, p?.name) });
+    const projectId = filter.scope.project;
+    const p = projects.find((x) => x.id === projectId);
+    chips.push({ kind: "scope", value: projectId, label: projectDisplayName(projectId, p?.name) });
   }
   if (filter.status === "archived") chips.push({ kind: "status", value: "archived", label: "已归档" });
   else if (filter.status === "stale") chips.push({ kind: "status", value: "stale", label: "90 天没用过" });
@@ -469,5 +469,3 @@ export function hasActiveFilters(filter: FilterState, queryTags: string[] = []):
 export function defaultFilter(): FilterState {
   return { scope: { type: "all" }, kind: "all", tags: [], source: "all", status: "active", peerOnly: false };
 }
-
-export { KINDS };

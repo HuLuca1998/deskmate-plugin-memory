@@ -180,7 +180,6 @@ function renderDetailSkeleton(): string {
   return `
     <div class="detail-topbar">
       <div class="detail-top-left">
-        <button type="button" class="icon-btn mobile-back-btn" data-mobile-back="1" title="返回列表" aria-label="返回列表">${ICONS.back}</button>
         <div class="skel-bar" style="width:84px;height:20px;"></div>
         <div class="skel-bar" style="width:120px;height:14px;"></div>
       </div>
@@ -203,11 +202,7 @@ export function renderDetailPane(state: DetailRenderState): string {
 
   if (state.detailError && !draft) {
     return `
-      <div class="detail-topbar">
-        <div class="detail-top-left">
-          <button type="button" class="icon-btn mobile-back-btn" data-mobile-back="1" title="返回列表" aria-label="返回列表">${ICONS.back}</button>
-        </div>
-      </div>
+      <div class="detail-topbar"></div>
       <div class="empty-pane" role="alert">
         <div class="empty-icon-badge danger">${ICONS.alert}</div>
         <div class="empty-title">读取记忆详情失败</div>
@@ -220,11 +215,7 @@ export function renderDetailPane(state: DetailRenderState): string {
   if (!draft) {
     const emptyRepo = allItems.length === 0;
     return `
-      <div class="detail-topbar">
-        <div class="detail-top-left">
-          <button type="button" class="icon-btn mobile-back-btn" data-mobile-back="1" title="返回列表" aria-label="返回列表">${ICONS.back}</button>
-        </div>
-      </div>
+      <div class="detail-topbar"></div>
       <div class="empty-pane">
         <div class="empty-icon-badge">${ICONS.brain}</div>
         <div class="empty-title">${emptyRepo ? "在这里查看或编辑记忆" : "选择一条记忆查看或编辑"}</div>
@@ -252,15 +243,11 @@ export function renderDetailPane(state: DetailRenderState): string {
       : "general";
 
   const scopeProjects = [...projects];
-  if (
-    draft.scope.type === "project" &&
-    !scopeProjects.some((p) => p.id === (draft.scope as { project: string }).project)
-  ) {
-    scopeProjects.unshift({
-      id: draft.scope.project,
-      ...(draft.scope.name ? { name: draft.scope.name } : {}),
-      count: 0,
-    });
+  if (draft.scope.type === "project") {
+    const { project, name } = draft.scope;
+    if (!scopeProjects.some((p) => p.id === project)) {
+      scopeProjects.unshift({ id: project, ...(name ? { name } : {}), count: 0 });
+    }
   }
 
   const titleById = (id: string) =>
@@ -269,7 +256,6 @@ export function renderDetailPane(state: DetailRenderState): string {
   return `
     <div class="detail-topbar">
       <div class="detail-top-left">
-        <button type="button" class="icon-btn mobile-back-btn" data-mobile-back="1" title="返回列表" aria-label="返回列表">${ICONS.back}</button>
         ${
           isCreate
             ? `<span class="id-chip">新建记忆</span>`
@@ -278,7 +264,7 @@ export function renderDetailPane(state: DetailRenderState): string {
         <span class="detail-meta-inline">
           ${record ? `<span class="num">v${record.rev}</span><span>·</span>` : ""}
           <span>${esc(sourceText)}</span>
-          ${record ? `<span class="detail-meta-extra">·</span><span class="detail-meta-extra num" title="上次使用：${esc(formatAbsoluteTime(record.lastUsedAt) || "从未")}">用过 ${record.useCount} 次</span>` : ""}
+          ${record ? `<span>·</span><span class="num" title="上次使用：${esc(formatAbsoluteTime(record.lastUsedAt) || "从未")}">用过 ${record.useCount} 次</span>` : ""}
         </span>
       </div>
       <div class="detail-actions">

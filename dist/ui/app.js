@@ -41,13 +41,6 @@ function toast(msg, level = "info") {
 function syncShellAttrs() {
     const parsed = parseSearchQuery(state.query);
     const active = hasActiveFilters(state.filter, parsed.tags);
-    appEl.dataset.filtersOpen = String(state.filtersOpen);
-    appEl.dataset.mobileView = state.mobileView;
-    const filterBtn = document.getElementById("toggle-filters-btn");
-    if (filterBtn) {
-        filterBtn.classList.toggle("active", state.filtersOpen);
-        filterBtn.classList.toggle("has-filters", active);
-    }
     const resetHead = document.getElementById("reset-filters-head");
     if (resetHead) resetHead.hidden = !active && !state.query.trim();
     const clearSearch = document.getElementById("clear-search-btn");
@@ -55,6 +48,7 @@ function syncShellAttrs() {
     const searchKbd = document.getElementById("search-kbd");
     if (searchKbd) searchKbd.hidden = Boolean(state.query);
 }
+const currentFacets = ()=>computeFacetCounts(state.items, state.projects, state.filter, state.query, state.searchHits);
 const actions = createActions({
     state,
     getClient: ()=>client,
@@ -72,7 +66,7 @@ function renderSidebarAndList() {
     const filtersSlot = slot("filters");
     if (filtersSlot) {
         const scrollTop = filtersSlot.scrollTop;
-        const facets = computeFacetCounts(state.items, state.projects, state.filter, state.query, state.searchHits);
+        const facets = currentFacets();
         filtersSlot.innerHTML = renderFilters({
             items: state.items,
             projects: state.projects,
@@ -118,21 +112,18 @@ function renderSidebarAndList() {
 function renderProjectsSlotOnly() {
     const target = slot("projects-list");
     if (!target) return renderSidebarAndList();
-    const facets = computeFacetCounts(state.items, state.projects, state.filter, state.query, state.searchHits);
-    target.innerHTML = renderProjectsListItems(state.projects, facets, state.filter, state.projectQuery, state.projectsExpanded);
+    target.innerHTML = renderProjectsListItems(state.projects, currentFacets(), state.filter, state.projectQuery, state.projectsExpanded);
     const clearBtn = document.getElementById("clear-project-filter-btn");
     if (clearBtn) clearBtn.hidden = !state.projectQuery;
 }
 function renderTagsSlotOnly() {
     const target = slot("tags-list");
     if (!target) return renderSidebarAndList();
-    const facets = computeFacetCounts(state.items, state.projects, state.filter, state.query, state.searchHits);
-    target.innerHTML = renderTagsListItems(facets, state.tagQuery, state.tagsExpanded);
+    target.innerHTML = renderTagsListItems(currentFacets(), state.tagQuery, state.tagsExpanded);
     const clearBtn = document.getElementById("clear-tag-filter-btn");
     if (clearBtn) clearBtn.hidden = !state.tagQuery;
 }
 function renderDetail() {
-    syncShellAttrs();
     const pane = slot("detail-pane");
     if (!pane) return;
     pane.innerHTML = renderDetailPane({
@@ -182,7 +173,6 @@ function startCreate() {
     state.remoteStale = false;
     state.budget = null;
     state.draft = createNewDraft(state.filter, state.projects);
-    state.mobileView = "detail";
     renderSidebarAndList();
     renderDetail();
     document.getElementById("input-title")?.focus();
@@ -203,7 +193,6 @@ async function boot() {
             renderTagsSlotOnly,
             renderDetail,
             renderModal,
-            syncShellAttrs,
             startCreate,
             reboot: ()=>void boot(),
             toast
@@ -227,7 +216,7 @@ async function boot() {
                         state.remoteStale = true;
                         renderDetail();
                     } else {
-                        await actions.selectMemory(state.selectedId, false);
+                        await actions.selectMemory(state.selectedId);
                     }
                 }
             }, 80);

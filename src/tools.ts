@@ -7,7 +7,6 @@ import { InputError, kindOf, memoryId, rec, tagsOf } from "./validate.ts";
  * 结果 { content, view }：view 只给 Deskmate 画卡片，不交给 agent（adr-028）。
  */
 
-/** 写作守则（adr-027 §6.1），原样放进 memory_save 的说明和带入块 */
 /**
  * 写入规则（给 agent 看）：放在 memory_save 的说明里。宿主收工具说明上限 1000 字（mcp/plugin-tools.ts），
  * 所以各字段怎么填挪进参数结构的 description，这里只留什么时候写、怎么写、什么不写。

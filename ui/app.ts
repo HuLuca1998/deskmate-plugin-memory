@@ -71,13 +71,6 @@ function toast(msg: string, level: "info" | "ok" | "warn" | "danger" = "info"): 
 function syncShellAttrs(): void {
   const parsed = parseSearchQuery(state.query);
   const active = hasActiveFilters(state.filter, parsed.tags);
-  appEl.dataset.filtersOpen = String(state.filtersOpen);
-  appEl.dataset.mobileView = state.mobileView;
-  const filterBtn = document.getElementById("toggle-filters-btn");
-  if (filterBtn) {
-    filterBtn.classList.toggle("active", state.filtersOpen);
-    filterBtn.classList.toggle("has-filters", active);
-  }
   const resetHead = document.getElementById("reset-filters-head");
   if (resetHead) resetHead.hidden = !active && !state.query.trim();
   const clearSearch = document.getElementById("clear-search-btn");
@@ -85,6 +78,9 @@ function syncShellAttrs(): void {
   const searchKbd = document.getElementById("search-kbd");
   if (searchKbd) searchKbd.hidden = Boolean(state.query);
 }
+
+const currentFacets = () =>
+  computeFacetCounts(state.items, state.projects, state.filter, state.query, state.searchHits);
 
 const actions = createActions({
   state,
@@ -108,7 +104,7 @@ function renderSidebarAndList(): void {
   const filtersSlot = slot("filters");
   if (filtersSlot) {
     const scrollTop = filtersSlot.scrollTop;
-    const facets = computeFacetCounts(state.items, state.projects, state.filter, state.query, state.searchHits);
+    const facets = currentFacets();
     filtersSlot.innerHTML = renderFilters({
       items: state.items,
       projects: state.projects,
@@ -161,10 +157,9 @@ function renderSidebarAndList(): void {
 function renderProjectsSlotOnly(): void {
   const target = slot("projects-list");
   if (!target) return renderSidebarAndList();
-  const facets = computeFacetCounts(state.items, state.projects, state.filter, state.query, state.searchHits);
   target.innerHTML = renderProjectsListItems(
     state.projects,
-    facets,
+    currentFacets(),
     state.filter,
     state.projectQuery,
     state.projectsExpanded,
@@ -176,14 +171,12 @@ function renderProjectsSlotOnly(): void {
 function renderTagsSlotOnly(): void {
   const target = slot("tags-list");
   if (!target) return renderSidebarAndList();
-  const facets = computeFacetCounts(state.items, state.projects, state.filter, state.query, state.searchHits);
-  target.innerHTML = renderTagsListItems(facets, state.tagQuery, state.tagsExpanded);
+  target.innerHTML = renderTagsListItems(currentFacets(), state.tagQuery, state.tagsExpanded);
   const clearBtn = document.getElementById("clear-tag-filter-btn");
   if (clearBtn) clearBtn.hidden = !state.tagQuery;
 }
 
 function renderDetail(): void {
-  syncShellAttrs();
   const pane = slot("detail-pane");
   if (!pane) return;
   pane.innerHTML = renderDetailPane({
@@ -235,7 +228,6 @@ function startCreate(): void {
   state.remoteStale = false;
   state.budget = null;
   state.draft = createNewDraft(state.filter, state.projects);
-  state.mobileView = "detail";
   renderSidebarAndList();
   renderDetail();
   (document.getElementById("input-title") as HTMLInputElement | null)?.focus();
@@ -257,7 +249,6 @@ async function boot(): Promise<void> {
       renderTagsSlotOnly,
       renderDetail,
       renderModal,
-      syncShellAttrs,
       startCreate,
       reboot: () => void boot(),
       toast,
@@ -283,7 +274,7 @@ async function boot(): Promise<void> {
             state.remoteStale = true;
             renderDetail();
           } else {
-            await actions.selectMemory(state.selectedId, false);
+            await actions.selectMemory(state.selectedId);
           }
         }
       }, 80);

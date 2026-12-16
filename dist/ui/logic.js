@@ -1,5 +1,5 @@
 import { computeOrganizeNotice as computeOrganizeNoticeByStatus, esc, isStaleItem, KIND_LABELS, normalizeTag, projectDisplayName } from "./format.js";
-import { KINDS } from "./types.js";
+import "./types.js";
 export { charCount, deriveProjects, esc, formatAbsoluteTime, formatBudgetNotice, formatRelativeTime, isStaleItem, KIND_LABELS, KIND_SHORT, normalizeTag, parseTagInput, projectDisplayName, renderMarkdownPreview, STALE_DAYS } from "./format.js";
 export const PROJECT_COLLAPSE_LIMIT = 6;
 export const TAG_COLLAPSE_LIMIT = 12;
@@ -320,11 +320,12 @@ export function buildActiveFilterChips(filter, projects, query = "") {
             label: "非项目"
         });
     } else if (filter.scope.type === "project") {
-        const p = projects.find((x)=>x.id === filter.scope.project);
+        const projectId = filter.scope.project;
+        const p = projects.find((x)=>x.id === projectId);
         chips.push({
             kind: "scope",
-            value: filter.scope.project,
-            label: projectDisplayName(filter.scope.project, p?.name)
+            value: projectId,
+            label: projectDisplayName(projectId, p?.name)
         });
     }
     if (filter.status === "archived") chips.push({
@@ -385,4 +386,3 @@ export function defaultFilter() {
         peerOnly: false
     };
 }
-export { KINDS };

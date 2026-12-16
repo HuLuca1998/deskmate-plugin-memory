@@ -43,6 +43,11 @@
   --scrim: rgba(0, 0, 0, 0.48);
   --shadow-dialog: 0 24px 64px rgba(0, 0, 0, 0.56);
   --radius: 10px;
+  --r-sm: max(4px, calc(var(--radius) * 0.6));
+  --r-md: max(6px, calc(var(--radius) * 0.8));
+  --r-lg: var(--radius);
+  /* 结构分隔线（栏与栏、头与身）：用宿主的 --group-ring 发丝线，无宿主变量时退回 --border */
+  --hairline: var(--group-ring, var(--border));
   --dur-1: 120ms;
   --dur-2: 200ms;
   --dur-3: 260ms;
@@ -92,12 +97,6 @@
   --shadow-dialog: 0 20px 60px rgba(15, 23, 42, 0.18), 0 4px 14px rgba(15, 23, 42, 0.09);
 }
 
-:root {
-  --r-sm: max(4px, calc(var(--radius) * 0.6));
-  --r-md: max(6px, calc(var(--radius) * 0.8));
-  --r-lg: var(--radius);
-}
-
 *,
 *::before,
 *::after {
@@ -144,8 +143,6 @@ textarea,
 
 button {
   cursor: pointer;
-  -webkit-touch-callout: none;
-  touch-action: manipulation;
 }
 
 input[type="search"]::-webkit-search-cancel-button {
@@ -228,11 +225,9 @@ textarea:focus-visible {
   border-radius: var(--r-lg);
 }
 
-@media (hover: hover) and (pointer: fine) {
-  .icon-btn:hover:not(:disabled) {
-    background: var(--secondary);
-    color: var(--foreground);
-  }
+.icon-btn:hover:not(:disabled) {
+  background: var(--secondary);
+  color: var(--foreground);
 }
 
 .icon-btn:active:not(:disabled) {
@@ -250,12 +245,10 @@ textarea:focus-visible {
   color: var(--primary-foreground);
 }
 
-@media (hover: hover) and (pointer: fine) {
-  .icon-btn.primary:hover:not(:disabled) {
-    opacity: 0.9;
-    background: var(--primary);
-    color: var(--primary-foreground);
-  }
+.icon-btn.primary:hover:not(:disabled) {
+  opacity: 0.9;
+  background: var(--primary);
+  color: var(--primary-foreground);
 }
 
 .icon-btn.active {
@@ -270,11 +263,9 @@ textarea:focus-visible {
   border-color: var(--border);
 }
 
-@media (hover: hover) and (pointer: fine) {
-  .icon-btn.secondary:hover:not(:disabled) {
-    background: var(--accent);
-    border-color: var(--border-strong);
-  }
+.icon-btn.secondary:hover:not(:disabled) {
+  background: var(--accent);
+  border-color: var(--border-strong);
 }
 
 .icon-btn.destructive {
@@ -283,12 +274,10 @@ textarea:focus-visible {
   border-color: var(--destructive-border);
 }
 
-@media (hover: hover) and (pointer: fine) {
-  .icon-btn.destructive:hover:not(:disabled) {
-    opacity: 0.88;
-    background: var(--destructive-soft);
-    color: var(--destructive);
-  }
+.icon-btn.destructive:hover:not(:disabled) {
+  opacity: 0.88;
+  background: var(--destructive-soft);
+  color: var(--destructive);
 }
 
 /* 对话框决策文字按钮（06-ui §5.3：只用于永久删除等后果决策确认框） */
@@ -321,14 +310,12 @@ textarea:focus-visible {
   color: var(--primary-foreground);
 }
 
-@media (hover: hover) and (pointer: fine) {
-  .text-btn:hover:not(:disabled) {
-    background: var(--accent);
-  }
-  .text-btn.destructive:hover:not(:disabled) {
-    opacity: 0.9;
-    background: var(--destructive);
-  }
+.text-btn:hover:not(:disabled) {
+  background: var(--accent);
+}
+.text-btn.destructive:hover:not(:disabled) {
+  opacity: 0.9;
+  background: var(--destructive);
 }
 
 /* 开关控件：纯 transform 滑块 */
@@ -525,19 +512,6 @@ textarea:focus-visible {
   50% { opacity: 0.45; }
 }
 
-/* 触屏点击保底 44px 与防聚焦自动缩放（06-ui §5.1） */
-@media (pointer: coarse) {
-  .icon-btn::after, .chip-remove-btn::after {
-    content: "";
-    position: absolute;
-    inset: 50%;
-    width: 44px;
-    height: 44px;
-    transform: translate(-50%, -50%);
-  }
-  input, textarea, select { font-size: 16px; }
-}
-
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: var(--dur-1) !important;
@@ -545,10 +519,4 @@ textarea:focus-visible {
   }
   .skel-bar, .skel-nav, .skel-pill { animation: dm-breathe 1.8s ease-in-out infinite !important; }
   .icon-btn:active, .text-btn:active { transform: none !important; }
-}
-
-/* 结构分隔线（栏与栏、头与身）：用宿主的 --group-ring 发丝线，和 Deskmate 主界面一样轻；
-   单独打开没有宿主变量时退回 --border */
-:root {
-  --hairline: var(--group-ring, var(--border));
 }

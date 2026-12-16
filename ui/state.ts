@@ -70,8 +70,6 @@ export interface AppState {
   remoteStale: boolean;
   budget: BudgetInfo | null;
   modal: ModalState;
-  filtersOpen: boolean;
-  mobileView: "list" | "detail";
 }
 
 export function createInitialState(): AppState {
@@ -102,8 +100,6 @@ export function createInitialState(): AppState {
     remoteStale: false,
     budget: null,
     modal: null,
-    filtersOpen: false,
-    mobileView: "list",
   };
 }
 
@@ -131,10 +127,8 @@ export function draftFromRecord(
 }
 
 export function createNewDraft(filter: FilterState, projects: ProjectSummary[]): DraftMemory {
-  const curProject =
-    filter.scope.type === "project"
-      ? projects.find((p) => p.id === (filter.scope as { project: string }).project)
-      : undefined;
+  const projectId = filter.scope.type === "project" ? filter.scope.project : null;
+  const curProject = projectId ? projects.find((p) => p.id === projectId) : undefined;
   const scope: Scope = curProject
     ? { type: "project", project: curProject.id, ...(curProject.name ? { name: curProject.name } : {}) }
     : { type: "general" };

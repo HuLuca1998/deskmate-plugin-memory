@@ -1,16 +1,6 @@
 import { SearchIndex, recencyBoost } from "./search.ts";
+import { type Kind, LIMITS, type Memory, type Origin, type Scope, type Source, type Version } from "./types.ts";
 import {
-  type Kind,
-  LIMITS,
-  type Link,
-  type Memory,
-  type Origin,
-  type Scope,
-  type Source,
-  type Version,
-} from "./types.ts";
-import {
-  chars,
   InputError,
   kindOf,
   linksOf,
@@ -62,11 +52,7 @@ export class MemoryStore {
   private readonly now: () => number;
   private readonly random: () => number;
 
-  constructor(
-    data: DataPort,
-    now: () => number = Date.now,
-    random: () => number = Math.random,
-  ) {
+  constructor(data: DataPort, now: () => number = Date.now, random: () => number = Math.random) {
     this.data = data;
     this.now = now;
     this.random = random;
@@ -264,18 +250,7 @@ export class MemoryStore {
     const scope = this.scopeFor(r.scope, kind, o, before);
     const at = nowIso(this.now());
     const memory: Memory = before
-      ? {
-          ...before,
-          kind,
-          title,
-          hook,
-          body,
-          tags,
-          links,
-          scope,
-          rev: before.rev + 1,
-          updatedAt: at,
-        }
+      ? { ...before, kind, title, hook, body, tags, links, scope, rev: before.rev + 1, updatedAt: at }
       : {
           id: this.newId(),
           kind,
@@ -297,12 +272,7 @@ export class MemoryStore {
     const duplicates = before ? [] : this.similar(memory, o);
     await this.put(memory, before ?? null, by);
     await this.supersede(memory, o, by);
-    const receipt = await this.receipt(
-      memory.id,
-      before ? "update" : "create",
-      before ?? null,
-      memory,
-    );
+    const receipt = await this.receipt(memory.id, before ? "update" : "create", before ?? null, memory);
     return { memory, receipt, duplicates };
   }
 
@@ -418,14 +388,7 @@ export class MemoryStore {
     after: Memory,
   ): Promise<ReceiptRecord> {
     const id = `r${this.now().toString(36)}${Math.floor(this.random() * 1e6).toString(36)}`;
-    const r: ReceiptRecord = {
-      id,
-      memory,
-      action,
-      before,
-      after,
-      at: nowIso(this.now()),
-    };
+    const r: ReceiptRecord = { id, memory, action, before, after, at: nowIso(this.now()) };
     this.receipts.set(id, r);
     await this.data.write(`r.${id}`, r);
     // 只留最近 200 张
@@ -442,38 +405,20 @@ export class MemoryStore {
    * 范围：agent 只能填 project（= 当前项目）或 general；不填时 user、person 默认非项目，其余默认当前项目。
    * 改已有的不许挪范围（挪了就换了一批对话读得到，是主人的事）。没有项目的来处只能写非项目的。
    */
-  private scopeFor(
-    raw: unknown,
-    kind: Kind,
-    o: Origin,
-    before: Memory | undefined,
-  ): Scope {
+  private scopeFor(raw: unknown, kind: Kind, o: Origin, before: Memory | undefined): Scope {
     if (raw !== undefined && raw !== "project" && raw !== "general")
       throw new InputError('scope must be "project" or "general".');
     const want =
       (raw as "project" | "general" | undefined) ??
-      (before
-        ? before.scope.type
-        : kind === "user" || kind === "person"
-          ? "general"
-          : "project");
+      (before ? before.scope.type : kind === "user" || kind === "person" ? "general" : "project");
     if (before) {
       if (want !== before.scope.type)
-        throw new InputError(
-          "Only the owner can move a memory between project and general.",
-        );
+        throw new InputError("Only the owner can move a memory between project and general.");
       return before.scope;
     }
     if (want === "general") return { type: "general" };
-    if (!o.project)
-      throw new InputError(
-        'There is no current project here; use scope "general".',
-      );
-    return {
-      type: "project",
-      project: o.project,
-      ...(o.projectName ? { name: o.projectName } : {}),
-    };
+    if (!o.project) throw new InputError('There is no current project here; use scope "general".');
+    return { type: "project", project: o.project, ...(o.projectName ? { name: o.projectName } : {}) };
   }
 
   /** 同一个对话一分钟内超过 20 次写，后面的拒掉（防 agent 打转） */
@@ -554,5 +499,3 @@ export function readMemory(v: unknown): Memory | undefined {
     status: m.status === "archived" ? "archived" : "active",
   };
 }
-
-export { chars, type Link };
