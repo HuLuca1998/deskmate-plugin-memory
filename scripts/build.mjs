@@ -2,11 +2,12 @@
 /**
  * 零依赖构建脚本：用 Node 25 原生 stripTypeScriptTypes 把 src/*.ts 和 ui/*.ts 编成干净 ESM 产物落入 dist/，
  * 并复制 HTML/CSS 静态资源。产物提交进仓库供 Deskmate 直接热安装（docs/rules/16-plugins.md）。
+ * 插件接口 3.0 的工具静态写在清单里：从编好的 dist/tools.js 取 TOOL_SPECS 写进 deskmate-plugin.json 的 tools，不手抄。
  */
 import fs from "node:fs";
 import path from "node:path";
 import { stripTypeScriptTypes } from "node:module";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DIST = path.join(ROOT, "dist");
@@ -41,4 +42,17 @@ for (const file of fs.readdirSync(path.join(ROOT, "ui"))) {
   }
 }
 
-console.log("Built deskmate-plugin-memory into dist/");
+const MANIFEST = path.join(ROOT, "deskmate-plugin.json");
+const { TOOL_SPECS } = await import(pathToFileURL(path.join(DIST, "tools.js")).href);
+const manifest = JSON.parse(fs.readFileSync(MANIFEST, "utf8"));
+const next = {};
+// tools 放在 permissions 后面，别的键原样保序
+for (const [key, value] of Object.entries(manifest)) {
+  if (key === "tools") continue;
+  next[key] = value;
+  if (key === "permissions") next.tools = TOOL_SPECS;
+}
+if (!("tools" in next)) next.tools = TOOL_SPECS;
+fs.writeFileSync(MANIFEST, `${JSON.stringify(next, null, 2)}\n`);
+
+console.log("Built deskmate-plugin-memory into dist/ and tools into deskmate-plugin.json");

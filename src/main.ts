@@ -1,117 +1,108 @@
 import { autoloadFor } from "./context.ts";
 import { exportFiles, importFiles } from "./io.ts";
 import * as owner from "./owner.ts";
-import { MemoryStore } from "./store.ts";
-import { memoryTools, type ToolSpec } from "./tools.ts";
+import { type HostPort, withStore } from "./runtime.ts";
+import type { MemoryStore } from "./store.ts";
+import { runTool, TOOL_SPECS } from "./tools.ts";
 import type { Origin } from "./types.ts";
-import { InputError } from "./validate.ts";
+import { InputError, rec } from "./validate.ts";
 
 /**
- * 记忆插件的后台（Deskmate Node runner 调 activate；adr-027）：
- * - 启动时读全量建索引；四个工具经 ctx.tools 交给 agent（清单里 freeTools 免问）；
- * - ctx.receipts.handle 接主人在对话里点的撤回、恢复；
- * - ctx.context.provide 在对话第一轮给开场带入；
- * - 「记忆」页经 ctx.call 调后台登记的方法，改了推 "memory.changed"。
+ * 记忆插件的命令（插件接口 3.0，adr-034；记忆本身见 adr-027）。没有常驻进程：有调用宿主才起进程跑一条命令。
+ * - 四个工具（清单 tools，构建时从 TOOL_SPECS 生成）：agent 查、看、写、归档；
+ * - receipt：主人在对话里点回执的撤回、恢复；
+ * - context：对话第一轮发出前给开场带入（宿主限时 800 毫秒）；
+ * - memory.*：「记忆」页经 ctx.call 调的方法。
+ * 改了记忆就 ctx.emit("memory.changed")，开着的「记忆」页重读列表。
  */
 
-interface HostContext {
-  broadcast(topic: string, data: unknown): Promise<void>;
-  handle(method: string, fn: (params: unknown) => unknown): () => boolean;
-  data: {
-    get(): Promise<Record<string, unknown>>;
-    write(key: string, value: unknown): Promise<void>;
-  };
-  tools: { register(tools: ToolSpec[]): Promise<void> };
-  receipts: {
-    handle(fn: (req: { action: "undo" | "redo"; receipt: string }) => unknown): () => void;
-  };
-  context: {
-    provide(
-      fn: (req: {
-        session: string;
-        project: string;
-        projectName?: string;
-        agent: string;
-        audience: "owner" | "peer";
-      }) => { text: string; items?: { id: string; title: string }[] } | undefined,
-    ): () => void;
-  };
+interface Ctx extends HostPort {
+  origin: unknown;
+  emit(topic: string, data?: unknown): Promise<void>;
 }
 
-type Handler = (args: unknown) => unknown;
+type Command = (params: unknown, ctx: Ctx) => Promise<unknown>;
 
-export async function activate(ctx: HostContext): Promise<void> {
-  const store = new MemoryStore(ctx.data);
-  store.load(await ctx.data.get());
-  /** 哪个对话是哪家 agent：开场带入时知道，写记忆时记进来源 */
-  const agents = new Map<string, string>();
-  const changed = () => void ctx.broadcast("memory.changed", {}).catch(() => {});
+const changed = (ctx: Ctx) => ctx.emit("memory.changed", {}).catch(() => {});
 
-  const tools = memoryTools(store, (o) => (o.session ? agents.get(o.session) : undefined)).map(
-    (t) => ({
-      ...t,
-      run: async (args: Record<string, unknown>, call: { origin?: unknown }) => {
-        const out = await t.run(args, call);
-        if (t.effect === "local") changed();
-        return out;
-      },
-    }),
-  );
-  await ctx.tools.register(tools);
+/** 一个工具：写成功了才推 changed */
+const tool =
+  (name: string): Command =>
+  async (params, ctx) => {
+    const out = await withStore(ctx, (store) => runTool(store, name, params, ctx.origin));
+    const local = TOOL_SPECS.find((t) => t.name === name)?.effect === "local";
+    if (local && !("isError" in out && out.isError)) await changed(ctx);
+    return out;
+  };
 
-  ctx.receipts.handle(async ({ action, receipt }) => {
+/** 页面调的方法：直接回结果或抛错（页面把错误原话显示出来）；写成功了推 changed */
+const page =
+  (fn: (store: MemoryStore, params: unknown) => unknown, mutating = false): Command =>
+  async (params, ctx) => {
+    const out = await withStore(ctx, (store) => fn(store, params));
+    if (mutating) await changed(ctx);
+    return out;
+  };
+
+const noArgs = (what: string, params: unknown) => {
+  if (params != null) throw new InputError(`${what}不接受参数`);
+};
+
+export const commands: Record<string, Command> = {
+  ...Object.fromEntries(TOOL_SPECS.map((t) => [t.name, tool(t.name)])),
+
+  /** 撤回 / 恢复一张回执；抛的话主人在对话里看得到，用中文 */
+  receipt: async (params, ctx) => {
+    const p = rec(params);
+    const action = p?.action;
+    const receipt = p?.receipt;
+    if ((action !== "undo" && action !== "redo") || typeof receipt !== "string")
+      throw new Error("回执不对");
     try {
-      await store.undo(receipt, action);
+      await withStore(ctx, (store) => store.undo(receipt, action));
     } catch (e) {
-      // 抛出的话主人在对话里看得到，用中文
       throw new Error(e instanceof InputError ? "这次改动太早了，已经撤不回" : String(e));
     }
-    changed();
-  });
+    await changed(ctx);
+    return "ok";
+  },
 
-  ctx.context.provide((req) => {
-    agents.set(req.session, req.agent);
+  /** 开场带入：主人设了带入的几条；一条都没设回 null（宿主不带） */
+  context: async (params, ctx) => {
+    const r = rec(params);
+    const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+    const session = str(r?.session);
+    const project = str(r?.project);
+    const projectName = str(r?.projectName);
     const o: Origin = {
-      session: req.session,
-      project: req.project,
-      ...(req.projectName ? { projectName: req.projectName } : {}),
-      audience: req.audience,
+      ...(session ? { session } : {}),
+      ...(project ? { project } : {}),
+      ...(projectName ? { projectName } : {}),
+      audience: r?.audience === "peer" ? "peer" : "owner",
     };
-    return autoloadFor(store, o);
-  });
+    return (await withStore(ctx, (store) => autoloadFor(store, o))) ?? null;
+  },
 
-  const ops: Record<string, Handler> = {
-    list: (a) => {
-      if (a != null) throw new InputError("列表不接受参数");
-      return owner.list(store);
-    },
-    detail: (a) => owner.detail(store, (a as { id?: unknown })?.id),
-    create: (a) => owner.create(store, a),
-    patch: (a) => owner.patch(store, a),
-    setStatus: (a) => owner.setStatus(store, a),
-    remove: (a) => owner.remove(store, a),
-    revert: (a) => owner.revert(store, a),
-    renameTag: (a) => owner.renameTag(store, a),
-    // 主人搜：所有项目、已归档的都搜，只回 id 和得分；筛选在页面上和左栏一起做
-    search: (a) => {
-      const q = (a as { query?: unknown })?.query;
-      if (typeof q !== "string") throw new InputError("搜索词不对");
-      return { hits: store.rank(q.slice(0, 500)) };
-    },
-    export: (a) => {
-      if (a != null) throw new InputError("导出不接受参数");
-      return { files: exportFiles(store) };
-    },
-    import: (a) => importFiles(store, (a as { files?: unknown })?.files),
-  };
-  const mutating = new Set(["create", "patch", "setStatus", "remove", "revert", "renameTag", "import"]);
-
-  for (const [op, fn] of Object.entries(ops)) {
-    ctx.handle(`memory.${op}`, async (params) => {
-      const result = await fn(params);
-      if (mutating.has(op)) changed();
-      return result;
-    });
-  }
-  void ctx.broadcast("memory.ready", {}).catch(() => {});
-}
+  "memory.list": page((store, a) => {
+    noArgs("列表", a);
+    return owner.list(store);
+  }),
+  "memory.detail": page((store, a) => owner.detail(store, rec(a)?.id)),
+  "memory.create": page(owner.create, true),
+  "memory.patch": page(owner.patch, true),
+  "memory.setStatus": page(owner.setStatus, true),
+  "memory.remove": page(owner.remove, true),
+  "memory.revert": page(owner.revert, true),
+  "memory.renameTag": page(owner.renameTag, true),
+  // 主人搜：所有项目、已归档的都搜，只回 id 和得分；筛选在页面上和左栏一起做
+  "memory.search": page((store, a) => {
+    const q = rec(a)?.query;
+    if (typeof q !== "string") throw new InputError("搜索词不对");
+    return { hits: store.rank(q.slice(0, 500)) };
+  }),
+  "memory.export": page((store, a) => {
+    noArgs("导出", a);
+    return { files: exportFiles(store) };
+  }),
+  "memory.import": page((store, a) => importFiles(store, rec(a)?.files), true),
+};

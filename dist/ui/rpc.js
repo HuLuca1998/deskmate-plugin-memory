@@ -7,13 +7,7 @@ export class MemoryClient {
         return this.ctx.call(`memory.${op}`, args);
     }
     onChanged(fn) {
-        const offs = [
-            "memory.changed",
-            "memory.ready"
-        ].map((t)=>this.ctx.onMessage(t, ()=>fn()));
-        return ()=>{
-            for (const off of offs)off();
-        };
+        return this.ctx.onMessage("memory.changed", ()=>fn());
     }
     list() {
         return this.call("list");

@@ -47,12 +47,9 @@ export class MemoryClient {
     return this.ctx.call<T>(`memory.${op}`, args);
   }
 
+  /** 记忆改了（页面自己、agent、回执撤回都算）：插件的命令改完推 memory.changed */
   onChanged(fn: () => void): () => void {
-    // memory.ready：后台（重新）启动好了，和改动一样重读
-    const offs = ["memory.changed", "memory.ready"].map((t) => this.ctx.onMessage(t, () => fn()));
-    return () => {
-      for (const off of offs) off();
-    };
+    return this.ctx.onMessage("memory.changed", () => fn());
   }
 
   list(): Promise<ListResponse> {

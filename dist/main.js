@@ -1,85 +1,85 @@
 import { autoloadFor } from "./context.js";
 import { exportFiles, importFiles } from "./io.js";
 import * as owner from "./owner.js";
-import { MemoryStore } from "./store.js";
-import { memoryTools } from "./tools.js";
-import { InputError } from "./validate.js";
-export async function activate(ctx) {
-    const store = new MemoryStore(ctx.data);
-    store.load(await ctx.data.get());
-    const agents = new Map();
-    const changed = ()=>void ctx.broadcast("memory.changed", {}).catch(()=>{});
-    const tools = memoryTools(store, (o)=>o.session ? agents.get(o.session) : undefined).map((t)=>({
-            ...t,
-            run: async (args, call)=>{
-                const out = await t.run(args, call);
-                if (t.effect === "local") changed();
-                return out;
-            }
-        }));
-    await ctx.tools.register(tools);
-    ctx.receipts.handle(async ({ action, receipt })=>{
+import { withStore } from "./runtime.js";
+import { runTool, TOOL_SPECS } from "./tools.js";
+import { InputError, rec } from "./validate.js";
+const changed = (ctx)=>ctx.emit("memory.changed", {}).catch(()=>{});
+const tool = (name)=>async (params, ctx)=>{
+        const out = await withStore(ctx, (store)=>runTool(store, name, params, ctx.origin));
+        const local = TOOL_SPECS.find((t)=>t.name === name)?.effect === "local";
+        if (local && !("isError" in out && out.isError)) await changed(ctx);
+        return out;
+    };
+const page = (fn, mutating = false)=>async (params, ctx)=>{
+        const out = await withStore(ctx, (store)=>fn(store, params));
+        if (mutating) await changed(ctx);
+        return out;
+    };
+const noArgs = (what, params)=>{
+    if (params != null) throw new InputError(`${what}不接受参数`);
+};
+export const commands = {
+    ...Object.fromEntries(TOOL_SPECS.map((t)=>[
+            t.name,
+            tool(t.name)
+        ])),
+    receipt: async (params, ctx)=>{
+        const p = rec(params);
+        const action = p?.action;
+        const receipt = p?.receipt;
+        if (action !== "undo" && action !== "redo" || typeof receipt !== "string") throw new Error("回执不对");
         try {
-            await store.undo(receipt, action);
+            await withStore(ctx, (store)=>store.undo(receipt, action));
         } catch (e) {
             throw new Error(e instanceof InputError ? "这次改动太早了，已经撤不回" : String(e));
         }
-        changed();
-    });
-    ctx.context.provide((req)=>{
-        agents.set(req.session, req.agent);
+        await changed(ctx);
+        return "ok";
+    },
+    context: async (params, ctx)=>{
+        const r = rec(params);
+        const str = (v)=>typeof v === "string" && v ? v : undefined;
+        const session = str(r?.session);
+        const project = str(r?.project);
+        const projectName = str(r?.projectName);
         const o = {
-            session: req.session,
-            project: req.project,
-            ...req.projectName ? {
-                projectName: req.projectName
+            ...session ? {
+                session
             } : {},
-            audience: req.audience
+            ...project ? {
+                project
+            } : {},
+            ...projectName ? {
+                projectName
+            } : {},
+            audience: r?.audience === "peer" ? "peer" : "owner"
         };
-        return autoloadFor(store, o);
-    });
-    const ops = {
-        list: (a)=>{
-            if (a != null) throw new InputError("列表不接受参数");
-            return owner.list(store);
-        },
-        detail: (a)=>owner.detail(store, a?.id),
-        create: (a)=>owner.create(store, a),
-        patch: (a)=>owner.patch(store, a),
-        setStatus: (a)=>owner.setStatus(store, a),
-        remove: (a)=>owner.remove(store, a),
-        revert: (a)=>owner.revert(store, a),
-        renameTag: (a)=>owner.renameTag(store, a),
-        search: (a)=>{
-            const q = a?.query;
-            if (typeof q !== "string") throw new InputError("搜索词不对");
-            return {
-                hits: store.rank(q.slice(0, 500))
-            };
-        },
-        export: (a)=>{
-            if (a != null) throw new InputError("导出不接受参数");
-            return {
-                files: exportFiles(store)
-            };
-        },
-        import: (a)=>importFiles(store, a?.files)
-    };
-    const mutating = new Set([
-        "create",
-        "patch",
-        "setStatus",
-        "remove",
-        "revert",
-        "renameTag",
-        "import"
-    ]);
-    for (const [op, fn] of Object.entries(ops)){
-        ctx.handle(`memory.${op}`, async (params)=>{
-            const result = await fn(params);
-            if (mutating.has(op)) changed();
-            return result;
-        });
-    }
-    void ctx.broadcast("memory.ready", {}).catch(()=>{});
-}
+        return await withStore(ctx, (store)=>autoloadFor(store, o)) ?? null;
+    },
+    "memory.list": page((store, a)=>{
+        noArgs("列表", a);
+        return owner.list(store);
+    }),
+    "memory.detail": page((store, a)=>owner.detail(store, rec(a)?.id)),
+    "memory.create": page(owner.create, true),
+    "memory.patch": page(owner.patch, true),
+    "memory.setStatus": page(owner.setStatus, true),
+    "memory.remove": page(owner.remove, true),
+    "memory.revert": page(owner.revert, true),
+    "memory.renameTag": page(owner.renameTag, true),
+    "memory.search": page((store, a)=>{
+        const q = rec(a)?.query;
+        if (typeof q !== "string") throw new InputError("搜索词不对");
+        return {
+            hits: store.rank(q.slice(0, 500))
+        };
+    }),
+    "memory.export": page((store, a)=>{
+        noArgs("导出", a);
+        return {
+            files: exportFiles(store)
+        };
+    }),
+    "memory.import": page((store, a)=>importFiles(store, rec(a)?.files), true)
+};

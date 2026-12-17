@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MemoryStore } from "./store.ts";
-import { memoryTools } from "./tools.ts";
+import fs from "node:fs";
+import { TOOL_SPECS } from "./tools.ts";
 
 /**
  * 宿主收工具时的规矩（Deskmate server/src/mcp/plugin-tools.ts 的 readPluginTools）：
- * 有一项不合，整组被拒，ctx.tools.register 抛错，插件起不来。0.1.0 就栽在说明超长上。
+ * 插件接口 3.0 工具写在清单里（contract/plugins/commands.ts 的 readToolSpec）：有一项不合，清单装不上。0.1.0 就栽在说明超长上。
  */
 const HOST = { tools: 32, name: /^[a-z][a-z0-9_]{0,47}$/, description: 1000, title: 40, schema: 8000 };
 
 test("四个工具都在宿主收的范围里：名字、说明、标题、参数结构", () => {
-  const tools = memoryTools(new MemoryStore({ write: async () => {} }), () => undefined);
+  const tools = TOOL_SPECS;
   assert.ok(tools.length <= HOST.tools);
   assert.equal(new Set(tools.map((t) => t.name)).size, tools.length, "名字不重");
   for (const t of tools) {
@@ -21,4 +21,24 @@ test("四个工具都在宿主收的范围里：名字、说明、标题、参�
     assert.ok(schema.length <= HOST.schema, `${t.name} 参数结构 ${schema.length} 字`);
     assert.ok(["read", "local", "outward"].includes(t.effect));
   }
+});
+
+test("清单：tools 和源码里的 TOOL_SPECS 一样（构建生成的，别手改）；接口 3.0；免问的都是自己的工具", () => {
+  const m = JSON.parse(fs.readFileSync(new URL("../deskmate-plugin.json", import.meta.url), "utf8"));
+  assert.deepEqual(m.tools, JSON.parse(JSON.stringify(TOOL_SPECS)), "清单的 tools 过期了：跑 npm run build");
+  assert.equal(m.engines.deskmate, "^3.0");
+  assert.equal(m.permissions.tools, true);
+  assert.equal(m.permissions.context, true);
+  for (const name of m.permissions.freeTools) assert.ok(TOOL_SPECS.some((t) => t.name === name), name);
+  const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  assert.equal(m.version, pkg.version);
+});
+
+test("命令：每个工具都有同名命令，约定的 context、receipt 也在", async () => {
+  const { commands } = await import("./main.ts");
+  for (const t of TOOL_SPECS) assert.equal(typeof commands[t.name], "function", t.name);
+  assert.equal(typeof commands.context, "function");
+  assert.equal(typeof commands.receipt, "function");
+  for (const op of ["list", "detail", "search", "create", "patch", "setStatus", "remove", "revert", "renameTag", "export", "import"])
+    assert.equal(typeof commands[`memory.${op}`], "function", op);
 });
