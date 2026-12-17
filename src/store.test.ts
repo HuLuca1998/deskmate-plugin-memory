@@ -143,3 +143,32 @@ test("写频：同一个对话一分钟超过 20 次就拒", async () => {
   await assert.rejects(store.save({ title: "t21", body: "b" }, A, AGENT), /Too many/);
   await store.save({ title: "主人写", body: "b" }, A, { by: "owner" });
 });
+
+test("限流的计数放缓存：跨进程累计，只留最近一分钟，别的对话过期的顺手清掉", async () => {
+  const { cacheLimiter } = await import("./limit.ts");
+  const bag: Record<string, unknown> = {};
+  const cache = {
+    read: async (k: string) => structuredClone(bag[k] ?? null),
+    write: async (k: string, v: unknown) => {
+      bag[k] = structuredClone(v);
+    },
+  };
+  let now = 1_000_000;
+  // 每次都新建一个限流器 = 每次写都在新进程里
+  const hit = (s: string) => cacheLimiter(cache, () => now).hit(s);
+  await hit("old");
+  now += 30_000;
+  for (let i = 0; i < 20; i++) await hit("s1");
+  await assert.rejects(hit("s1"), /Too many/);
+  await hit("s2");
+  now += 31_000;
+  await hit("s2");
+  assert.equal((bag.writes as Record<string, unknown>).old, undefined, "过了一分钟的对话清掉");
+  await assert.rejects(hit("s1"), /Too many/, "s1 的 20 次还在一分钟里");
+  now += 30_000;
+  await hit("s1");
+  assert.deepEqual((bag.writes as Record<string, number[]>).s1, [now]);
+  bag.writes = { s1: "坏的", s3: [now, "x", now + 999_999] };
+  await hit("s1");
+  assert.deepEqual(bag.writes, { s1: [now], s3: [now] }, "缓存读回来的逐项查");
+});

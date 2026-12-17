@@ -1,3 +1,4 @@
+import { memoryLimiter, type WriteLimiter } from "./limit.ts";
 import { SearchIndex, recencyBoost } from "./search.ts";
 import { type Kind, LIMITS, type Memory, type Origin, type Scope, type Source, type Version } from "./types.ts";
 import {
@@ -16,6 +17,7 @@ import {
  * 记忆的存取（adr-027 §4、§5、§8）。存在 ctx.data 里，一条一个键：
  * m.<id> 本体，h.<id> 最近 5 版历史，r.<回执号> 回执（撤回用），最近 200 张。
  * 读的边界按来处判：项目的只在这个项目里读得到；别的项目的 id 回「没有这条」。
+ * 插件接口 3.0 每条命令可能在新进程里跑：这个对象只是从 ctx.data 建的缓存，见 runtime.ts。
  */
 
 export interface DataPort {
@@ -45,17 +47,43 @@ export class MemoryStore {
   readonly memories = new Map<string, Memory>();
   private readonly history = new Map<string, Version[]>();
   private readonly receipts = new Map<string, ReceiptRecord>();
-  private readonly index = new SearchIndex();
-  private readonly writes = new Map<string, number[]>();
+  /** 检索索引：头一次搜的时候才建（开场带入、列表用不着它，冷起时省掉这一步） */
+  private index: SearchIndex | undefined;
 
-  private readonly data: DataPort;
+  private data: DataPort;
+  private limiter: WriteLimiter;
   private readonly now: () => number;
   private readonly random: () => number;
 
-  constructor(data: DataPort, now: () => number = Date.now, random: () => number = Math.random) {
+  constructor(
+    data: DataPort,
+    now: () => number = Date.now,
+    random: () => number = Math.random,
+    limiter: WriteLimiter = memoryLimiter(now),
+  ) {
     this.data = data;
     this.now = now;
     this.random = random;
+    this.limiter = limiter;
+  }
+
+  /** 这一条命令往哪写、限流记在哪（缓存的对象跨命令复用，宿主的端口每条命令换一次） */
+  bind(data: DataPort, limiter: WriteLimiter): void {
+    this.data = data;
+    this.limiter = limiter;
+  }
+
+  /** 索引建好了没有（测试看） */
+  get indexed(): boolean {
+    return this.index !== undefined;
+  }
+
+  private searchIndex(): SearchIndex {
+    if (!this.index) {
+      this.index = new SearchIndex();
+      for (const m of this.memories.values()) this.index.put(m);
+    }
+    return this.index;
   }
 
   /** 启动时读全量（ctx.data.get() 的整份），坏的条目跳过 */
@@ -63,10 +91,7 @@ export class MemoryStore {
     for (const [key, value] of Object.entries(all)) {
       if (key.startsWith("m.")) {
         const m = readMemory(value);
-        if (m) {
-          this.memories.set(m.id, m);
-          this.index.put(m);
-        }
+        if (m) this.memories.set(m.id, m);
       } else if (key.startsWith("h.") && Array.isArray(value))
         this.history.set(key.slice(2), value as Version[]);
       else if (key.startsWith("r.") && rec(value))
@@ -99,9 +124,10 @@ export class MemoryStore {
     const q = query.trim();
     if (!q) return [];
     const now = this.now();
+    const index = this.searchIndex();
     const out: { id: string; score: number }[] = [];
     for (const m of this.memories.values()) {
-      const s = this.index.score(m.id, q);
+      const s = index.score(m.id, q);
       if (s > 0) out.push({ id: m.id, score: s * recencyBoost(m, now) });
     }
     return out.sort((a, b) => b.score - a.score).slice(0, limit);
@@ -120,6 +146,7 @@ export class MemoryStore {
   ) {
     const now = this.now();
     const q = input.query?.trim() ?? "";
+    const index = q ? this.searchIndex() : undefined;
     const hits: { m: Memory; score: number }[] = [];
     const facets = new Map<string, number>();
     for (const m of this.memories.values()) {
@@ -130,7 +157,7 @@ export class MemoryStore {
       if (sc !== "both" && m.scope.type !== sc) continue;
       if (input.tags?.length && !input.tags.every((t) => m.tags.includes(t)))
         continue;
-      let score = q ? this.index.score(m.id, q) : 1;
+      let score = index ? index.score(m.id, q) : 1;
       if (q && score === 0) continue;
       if (m.scope.type === "project") score *= 1.5;
       score *= recencyBoost(m, now);
@@ -216,7 +243,7 @@ export class MemoryStore {
    */
   async save(raw: unknown, o: Origin, by: Source): Promise<SaveResult> {
     const r = rec(raw) ?? {};
-    this.rateLimit(o, by);
+    await this.rateLimit(o, by);
     const id = r.id === undefined ? undefined : memoryId(r.id);
     const before = id ? this.find(id, o) : undefined;
     if (before && by.by === "agent" && before.source.by === "owner")
@@ -279,7 +306,7 @@ export class MemoryStore {
   /** memory_archive：agent 只能归档 agent 写的 */
   async archive(raw: unknown, o: Origin, by: Source): Promise<SaveResult> {
     const r = rec(raw) ?? {};
-    this.rateLimit(o, by);
+    await this.rateLimit(o, by);
     const before = this.find(memoryId(r.id), o);
     const reason = text(r.reason, "reason", LIMITS.reason, true) ?? "";
     if (by.by === "agent" && before.source.by === "owner")
@@ -336,7 +363,7 @@ export class MemoryStore {
   /** 写一条：存本体、推一版历史、改索引 */
   async put(m: Memory, before: Memory | null, by: Source): Promise<void> {
     this.memories.set(m.id, m);
-    this.index.put(m);
+    this.index?.put(m);
     await this.data.write(`m.${m.id}`, m);
     if (before) {
       const h = [
@@ -352,7 +379,7 @@ export class MemoryStore {
   async remove(id: string): Promise<void> {
     this.memories.delete(id);
     this.history.delete(id);
-    this.index.remove(id);
+    this.index?.remove(id);
     await this.data.write(`m.${id}`, null);
     await this.data.write(`h.${id}`, null);
   }
@@ -421,18 +448,9 @@ export class MemoryStore {
     return { type: "project", project: o.project, ...(o.projectName ? { name: o.projectName } : {}) };
   }
 
-  /** 同一个对话一分钟内超过 20 次写，后面的拒掉（防 agent 打转） */
-  private rateLimit(o: Origin, by: Source): void {
-    if (by.by !== "agent") return;
-    const key = o.session ?? "";
-    const now = this.now();
-    const recent = (this.writes.get(key) ?? []).filter((t) => now - t < 60_000);
-    if (recent.length >= LIMITS.writesPerMinute)
-      throw new InputError(
-        "Too many memory writes in this conversation in the last minute. Stop and check with the owner.",
-      );
-    recent.push(now);
-    this.writes.set(key, recent);
+  /** 同一个对话一分钟内超过 20 次写，后面的拒掉（防 agent 打转）；主人写的不数 */
+  private async rateLimit(o: Origin, by: Source): Promise<void> {
+    if (by.by === "agent") await this.limiter.hit(o.session ?? "");
   }
 
   /** 疑似重复：同范围里标题或摘要相关度高的 */

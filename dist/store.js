@@ -1,3 +1,4 @@
+import { memoryLimiter } from "./limit.js";
 import { SearchIndex, recencyBoost } from "./search.js";
 import { LIMITS } from "./types.js";
 import { InputError, kindOf, linksOf, memoryId, mergeLinks, rec, rejectSecrets, tagsOf, text } from "./validate.js";
@@ -7,24 +8,36 @@ export class MemoryStore {
     memories = new Map();
     history = new Map();
     receipts = new Map();
-    index = new SearchIndex();
-    writes = new Map();
+    index;
     data;
+    limiter;
     now;
     random;
-    constructor(data, now = Date.now, random = Math.random){
+    constructor(data, now = Date.now, random = Math.random, limiter = memoryLimiter(now)){
         this.data = data;
         this.now = now;
         this.random = random;
+        this.limiter = limiter;
+    }
+    bind(data, limiter) {
+        this.data = data;
+        this.limiter = limiter;
+    }
+    get indexed() {
+        return this.index !== undefined;
+    }
+    searchIndex() {
+        if (!this.index) {
+            this.index = new SearchIndex();
+            for (const m of this.memories.values())this.index.put(m);
+        }
+        return this.index;
     }
     load(all) {
         for (const [key, value] of Object.entries(all)){
             if (key.startsWith("m.")) {
                 const m = readMemory(value);
-                if (m) {
-                    this.memories.set(m.id, m);
-                    this.index.put(m);
-                }
+                if (m) this.memories.set(m.id, m);
             } else if (key.startsWith("h.") && Array.isArray(value)) this.history.set(key.slice(2), value);
             else if (key.startsWith("r.") && rec(value)) this.receipts.set(key.slice(2), value);
         }
@@ -42,9 +55,10 @@ export class MemoryStore {
         const q = query.trim();
         if (!q) return [];
         const now = this.now();
+        const index = this.searchIndex();
         const out = [];
         for (const m of this.memories.values()){
-            const s = this.index.score(m.id, q);
+            const s = index.score(m.id, q);
             if (s > 0) out.push({
                 id: m.id,
                 score: s * recencyBoost(m, now)
@@ -55,6 +69,7 @@ export class MemoryStore {
     search(input, o) {
         const now = this.now();
         const q = input.query?.trim() ?? "";
+        const index = q ? this.searchIndex() : undefined;
         const hits = [];
         const facets = new Map();
         for (const m of this.memories.values()){
@@ -64,7 +79,7 @@ export class MemoryStore {
             const sc = input.scope ?? "both";
             if (sc !== "both" && m.scope.type !== sc) continue;
             if (input.tags?.length && !input.tags.every((t)=>m.tags.includes(t))) continue;
-            let score = q ? this.index.score(m.id, q) : 1;
+            let score = index ? index.score(m.id, q) : 1;
             if (q && score === 0) continue;
             if (m.scope.type === "project") score *= 1.5;
             score *= recencyBoost(m, now);
@@ -135,7 +150,7 @@ export class MemoryStore {
     }
     async save(raw, o, by) {
         const r = rec(raw) ?? {};
-        this.rateLimit(o, by);
+        await this.rateLimit(o, by);
         const id = r.id === undefined ? undefined : memoryId(r.id);
         const before = id ? this.find(id, o) : undefined;
         if (before && by.by === "agent" && before.source.by === "owner") throw new InputError("This memory was written by the owner; agents cannot change it. Suggest the change to the owner in the chat instead.");
@@ -196,7 +211,7 @@ export class MemoryStore {
     }
     async archive(raw, o, by) {
         const r = rec(raw) ?? {};
-        this.rateLimit(o, by);
+        await this.rateLimit(o, by);
         const before = this.find(memoryId(r.id), o);
         const reason = text(r.reason, "reason", LIMITS.reason, true) ?? "";
         if (by.by === "agent" && before.source.by === "owner") throw new InputError("This memory was written by the owner; agents cannot archive it. Suggest it to the owner instead.");
@@ -246,7 +261,7 @@ export class MemoryStore {
     }
     async put(m, before, by) {
         this.memories.set(m.id, m);
-        this.index.put(m);
+        this.index?.put(m);
         await this.data.write(`m.${m.id}`, m);
         if (before) {
             const h = [
@@ -265,7 +280,7 @@ export class MemoryStore {
     async remove(id) {
         this.memories.delete(id);
         this.history.delete(id);
-        this.index.remove(id);
+        this.index?.remove(id);
         await this.data.write(`m.${id}`, null);
         await this.data.write(`h.${id}`, null);
     }
@@ -326,14 +341,8 @@ export class MemoryStore {
             } : {}
         };
     }
-    rateLimit(o, by) {
-        if (by.by !== "agent") return;
-        const key = o.session ?? "";
-        const now = this.now();
-        const recent = (this.writes.get(key) ?? []).filter((t)=>now - t < 60_000);
-        if (recent.length >= LIMITS.writesPerMinute) throw new InputError("Too many memory writes in this conversation in the last minute. Stop and check with the owner.");
-        recent.push(now);
-        this.writes.set(key, recent);
+    async rateLimit(o, by) {
+        if (by.by === "agent") await this.limiter.hit(o.session ?? "");
     }
     similar(m, o) {
         const q = `${m.title} ${m.hook}`;

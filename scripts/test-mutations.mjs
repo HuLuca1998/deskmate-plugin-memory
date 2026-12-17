@@ -12,11 +12,13 @@ const mutations = [
   ["没设的也带入", "src/context.ts", ".filter((m) => m.autoload)", ".filter(() => true)"],
   ["同事能写", "src/tools.ts", '  if (o.audience === "peer")\n    throw', '  if (false)\n    throw'],
   ["导入不换旧 id", "src/io.ts", "return to ? `[[${to}]]` : all;", "return all;"],
-  ["不限写频", "src/store.ts", "if (recent.length >= LIMITS.writesPerMinute)", "if (false)"],
+  ["不限写频（进程内）", "src/limit.ts", "if (list.length >= LIMITS.writesPerMinute)", "if (false)"],
+  ["不限写频（跨进程）", "src/limit.ts", "if (mine.length >= LIMITS.writesPerMinute)", "if (false)"],
+  ["限流计数不清过期的", "src/limit.ts", "now - t < WINDOW_MS && ", ""],
   ["不听 memory.ready", "ui/rpc.ts", '["memory.changed", "memory.ready"]', '["memory.changed"]'],
   ["写入不广播 changed", "src/main.ts", "if (mutating.has(op)) changed();", ""],
   ["启动不广播 ready", "src/main.ts", 'void ctx.broadcast("memory.ready", {}).catch(() => {});', ""],
-  ["主人搜不到别的项目", "src/store.ts", "      const s = this.index.score(m.id, q);\n", "      if (!this.visible(m, { audience: \"owner\" })) continue;\n      const s = this.index.score(m.id, q);\n"],
+  ["主人搜不到别的项目", "src/store.ts", "      const s = index.score(m.id, q);\n", "      if (!this.visible(m, { audience: \"owner\" })) continue;\n      const s = index.score(m.id, q);\n"],
   ["supersedes 不归档旧的", "src/store.ts", 'if (l.rel !== "supersedes") continue;', "continue;"],
 ];
 let bad = 0;
