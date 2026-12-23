@@ -85,8 +85,10 @@ const SECRET_PATTERNS = [
     /\bxox[abprs]-[A-Za-z0-9-]{10,}/,
     /\bAIza[0-9A-Za-z_-]{30,}/,
     /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
-    /\b(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|token|密码|口令|密钥)\s*[:=：]\s*\S{6,}/i,
-    /\b(?:key|token|secret|密钥|令牌)\b[^\n]{0,20}\b(?:[0-9a-f]{32,}|[A-Za-z0-9+/]{40,}={0,2})\b/i
+    /(?:(?<![A-Za-z])(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|token)|密码|口令|密钥|令牌)\s*[:=：]\s*\S{6,}/i,
+    /(?:(?<![A-Za-z])(?:key|token|secret)(?![A-Za-z])|密钥|令牌)[^\n]{0,20}\b(?:[0-9a-f]{32,}|[A-Za-z0-9+/]{40,}={0,2})\b/i,
+    /\bBearer\s+[A-Za-z0-9._~+/-]{20,}/,
+    /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,}/
 ];
 export function looksSecret(s) {
     return SECRET_PATTERNS.some((r)=>r.test(s));

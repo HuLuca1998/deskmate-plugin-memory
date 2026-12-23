@@ -299,7 +299,7 @@ export class MemoryStore {
     const duplicates = before ? [] : this.similar(memory, o);
     await this.put(memory, before ?? null, by);
     await this.supersede(memory, o, by);
-    const receipt = await this.receipt(memory.id, before ? "update" : "create", before ?? null, memory);
+    const receipt = await this.receipt(memory.id, before ? "update" : "create", before ?? null, memory, by);
     return { memory, receipt, duplicates };
   }
 
@@ -355,6 +355,26 @@ export class MemoryStore {
     };
     if (next.status === "active") delete next.archivedReason;
     await this.put(next, cur, { by: "owner" });
+    // 撤回的是「新建」：被它取代而归档的旧记忆一起回来，不然新旧两条都没了；恢复时再照样归档回去
+    if (r.action === "create")
+      for (const old of [...this.memories.values()]) {
+        const reason = `superseded by ${r.memory}`;
+        if (action === "undo" && old.status === "archived" && old.archivedReason === reason) {
+          const back: Memory = { ...old, status: "active", rev: old.rev + 1, updatedAt: at };
+          delete back.archivedReason;
+          await this.put(back, old, { by: "owner" });
+        } else if (
+          action === "redo" &&
+          old.status === "active" &&
+          r.after.links.some((l) => l.rel === "supersedes" && l.to === old.id) &&
+          old.source.by !== "owner"
+        )
+          await this.put(
+            { ...old, status: "archived", archivedReason: reason, rev: old.rev + 1, updatedAt: at },
+            old,
+            { by: "owner" },
+          );
+      }
     return next;
   }
 
@@ -394,6 +414,8 @@ export class MemoryStore {
       if (l.rel !== "supersedes") continue;
       const old = this.memories.get(l.to);
       if (!old || old.status === "archived" || !this.visible(old, o)) continue;
+      // 和 memory_archive 同一条规矩：agent 不能归档主人写的，「取代」不是绕过去的路
+      if (by.by === "agent" && old.source.by === "owner") continue;
       await this.put(
         {
           ...old,
@@ -413,9 +435,12 @@ export class MemoryStore {
     action: ReceiptRecord["action"],
     before: Memory | null,
     after: Memory,
+    by?: Source,
   ): Promise<ReceiptRecord> {
     const id = `r${this.now().toString(36)}${Math.floor(this.random() * 1e6).toString(36)}`;
     const r: ReceiptRecord = { id, memory, action, before, after, at: nowIso(this.now()) };
+    // 回执是给主人撤回 agent 的改动用的，只留 200 张：主人自己在页面上新建、导入的不占名额（导入一批就把 agent 的全挤掉了）
+    if (by?.by === "owner") return r;
     this.receipts.set(id, r);
     await this.data.write(`r.${id}`, r);
     // 只留最近 200 张

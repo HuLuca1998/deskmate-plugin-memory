@@ -172,3 +172,57 @@ test("限流的计数放缓存：跨进程累计，只留最近一分钟，别�
   await hit("s1");
   assert.deepEqual(bag.writes, { s1: [now], s3: [now] }, "缓存读回来的逐项查");
 });
+
+test("取代不是绕过「agent 不能归档主人写的」的路；撤回新建时被它取代的旧记忆一起回来", async () => {
+  const { store } = setup();
+  const mine = await store.save({ title: "主人定的发布流程", body: "先合 main 再发布" }, A, { by: "owner" });
+  const old = await store.save({ title: "agent 记的流程", body: "旧的" }, A, AGENT);
+  const next = await store.save(
+    {
+      title: "流程 v2",
+      body: "新的",
+      links: [
+        { to: mine.memory.id, rel: "supersedes" },
+        { to: old.memory.id, rel: "supersedes" },
+      ],
+    },
+    A,
+    AGENT,
+  );
+  assert.equal(store.memories.get(mine.memory.id)?.status, "active", "主人写的不动");
+  assert.equal(store.memories.get(old.memory.id)?.status, "archived");
+  await store.undo(next.receipt.id, "undo");
+  assert.equal(store.memories.get(next.memory.id)?.status, "archived");
+  assert.equal(store.memories.get(old.memory.id)?.status, "active", "撤回后旧的回来");
+  assert.equal(store.memories.get(old.memory.id)?.archivedReason, undefined);
+  await store.undo(next.receipt.id, "redo");
+  assert.equal(store.memories.get(next.memory.id)?.status, "active");
+  assert.equal(store.memories.get(old.memory.id)?.status, "archived", "恢复后照样取代");
+  assert.equal(store.memories.get(mine.memory.id)?.status, "active");
+});
+
+test("主人自己新建的不占回执名额：只有 agent 的改动存回执", async () => {
+  const { store, data } = setup();
+  const count = () => [...data.keys()].filter((k) => k.startsWith("r.")).length;
+  await store.save({ title: "主人的", body: "b" }, A, { by: "owner" });
+  assert.equal(count(), 0);
+  await store.save({ title: "agent 的", body: "b" }, A, AGENT);
+  assert.equal(count(), 1);
+});
+
+test("密钥识别：中文关键词、下划线前缀、Bearer 和 JWT 也拦；带这些字的普通句子不误伤", () => {
+  for (const s of [
+    "数据库密码：hunter2abc",
+    "密码: hunter2abc",
+    "root 密码=hunter2abc",
+    "口令：abcdef123",
+    "my_password=hunter2abc",
+    "db.password: hunter2abc",
+    "Authorization: Bearer abcdefghijklmnopqrstuvwxyz012345",
+    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N",
+    "令牌 0123456789abcdef0123456789abcdef",
+  ])
+    assert.ok(looksSecret(s), s);
+  for (const s of ["密码要定期换", "改密码的入口在设置里", "the keyboard shortcut is cmd+k", "monkey: banana-split", "Bearer 认证走网关"])
+    assert.ok(!looksSecret(s), s);
+});
