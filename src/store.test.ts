@@ -245,3 +245,15 @@ test("agent 改了一条设了开场带入的记忆：带入自动关掉；主�
   assert.equal(mine.autoloadOff, undefined);
   assert.equal(store.memories.get(a.memory.id)?.autoload, true);
 });
+
+test("永久删除：本体、历史、回执都没了，盘上搜不到正文；别的记忆的回执不动", async () => {
+  const { store, data } = setup();
+  const a = await store.save({ title: "要删的", body: "SECRET-BODY-123" }, A, AGENT);
+  await store.save({ id: a.memory.id, rev: 1, body: "SECRET-BODY-456" }, A, AGENT);
+  const b = await store.save({ title: "留着的", body: "keep" }, A, AGENT);
+  await store.archive({ id: a.memory.id, reason: "x" }, A, AGENT);
+  await store.remove(a.memory.id);
+  assert.doesNotMatch(JSON.stringify([...data.entries()]), /SECRET-BODY/);
+  assert.ok(data.has(`r.${b.receipt.id}`), "别的记忆的回执还在");
+  await assert.rejects(store.undo(a.receipt.id, "undo"), /too old/);
+});

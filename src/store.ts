@@ -416,13 +416,18 @@ export class MemoryStore {
     }
   }
 
-  /** 永久删除（只有主人、只删已归档的）：本体、历史都去掉 */
+  /** 永久删除（只有主人、只删已归档的）：本体、历史、它的回执都去掉——回执里存着改动前后的整条记忆，不删的话正文还留在盘上 */
   async remove(id: string): Promise<void> {
     this.memories.delete(id);
     this.history.delete(id);
     this.index?.remove(id);
     await this.data.write(`m.${id}`, null);
     await this.data.write(`h.${id}`, null);
+    for (const [rid, r] of [...this.receipts])
+      if (r.memory === id) {
+        this.receipts.delete(rid);
+        await this.data.write(`r.${rid}`, null);
+      }
   }
 
   versions(id: string): Version[] {

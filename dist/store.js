@@ -313,6 +313,12 @@ export class MemoryStore {
         this.index?.remove(id);
         await this.data.write(`m.${id}`, null);
         await this.data.write(`h.${id}`, null);
+        for (const [rid, r] of [
+            ...this.receipts
+        ])if (r.memory === id) {
+            this.receipts.delete(rid);
+            await this.data.write(`r.${rid}`, null);
+        }
     }
     versions(id) {
         return this.history.get(id) ?? [];
