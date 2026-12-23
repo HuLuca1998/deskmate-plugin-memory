@@ -91,6 +91,10 @@ function saved(res, verb) {
         structured.possibleDuplicates = res.duplicates;
         line += ` Possible duplicates: ${res.duplicates.map((d)=>`${d.id} "${d.title}"`).join(", ")}. Decide whether to merge them (update one, archive the other with rel "supersedes").`;
     }
+    if (res.autoloadOff) {
+        structured.autoload = false;
+        line += " This memory was being brought into every conversation; because you changed it, that is now switched off until the owner turns it back on. Tell the owner.";
+    }
     return {
         ...out(structured, line),
         view: receiptView(res.receipt)

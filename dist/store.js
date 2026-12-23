@@ -170,6 +170,7 @@ export class MemoryStore {
         const links = mergeLinks(explicit ?? before?.links ?? [], body, id).filter((l)=>known(l.to));
         const scope = this.scopeFor(r.scope, kind, o, before);
         const at = nowIso(this.now());
+        const autoloadOff = before !== undefined && before.autoload && by.by === "agent";
         const memory = before ? {
             ...before,
             kind,
@@ -179,6 +180,7 @@ export class MemoryStore {
             tags,
             links,
             scope,
+            autoload: autoloadOff ? false : before.autoload,
             rev: before.rev + 1,
             updatedAt: at
         } : {
@@ -206,7 +208,10 @@ export class MemoryStore {
         return {
             memory,
             receipt,
-            duplicates
+            duplicates,
+            ...autoloadOff ? {
+                autoloadOff: true
+            } : {}
         };
     }
     async archive(raw, o, by) {
@@ -244,7 +249,7 @@ export class MemoryStore {
         };
         const next = {
             ...target,
-            autoload: cur.autoload,
+            autoload: action === "undo" && r.before?.autoload === true && r.after.autoload === false && cur.autoload === false ? true : cur.autoload,
             share: cur.share,
             rev: cur.rev + 1,
             updatedAt: at,

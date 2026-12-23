@@ -38,6 +38,8 @@ export interface SaveResult {
   memory: Memory;
   receipt: ReceiptRecord;
   duplicates: { id: string; title: string }[];
+  /** 这次改动顺带把「开场带入」关了（agent 改了一条带入的记忆） */
+  autoloadOff?: true;
 }
 
 const RECEIPTS_KEPT = 200;
@@ -276,8 +278,23 @@ export class MemoryStore {
     );
     const scope = this.scopeFor(r.scope, kind, o, before);
     const at = nowIso(this.now());
+    // 设了「开场带入」的记忆会原样进每个对话的开头：agent 改了它的内容，带入就关掉，等主人看过再重开，
+    // 不然改一条记忆就等于往所有对话里塞一段字（主人撤回这次改动时带入跟着恢复）
+    const autoloadOff = before !== undefined && before.autoload && by.by === "agent";
     const memory: Memory = before
-      ? { ...before, kind, title, hook, body, tags, links, scope, rev: before.rev + 1, updatedAt: at }
+      ? {
+          ...before,
+          kind,
+          title,
+          hook,
+          body,
+          tags,
+          links,
+          scope,
+          autoload: autoloadOff ? false : before.autoload,
+          rev: before.rev + 1,
+          updatedAt: at,
+        }
       : {
           id: this.newId(),
           kind,
@@ -300,7 +317,7 @@ export class MemoryStore {
     await this.put(memory, before ?? null, by);
     await this.supersede(memory, o, by);
     const receipt = await this.receipt(memory.id, before ? "update" : "create", before ?? null, memory, by);
-    return { memory, receipt, duplicates };
+    return { memory, receipt, duplicates, ...(autoloadOff ? { autoloadOff: true as const } : {}) };
   }
 
   /** memory_archive：agent 只能归档 agent 写的 */
@@ -346,7 +363,11 @@ export class MemoryStore {
           });
     const next: Memory = {
       ...target,
-      autoload: cur.autoload,
+      // 带入开关平时不跟着撤回走（那是主人单独开关的）；只有这张回执自己把它关了的那次，撤回时一起开回来
+      autoload:
+        action === "undo" && r.before?.autoload === true && r.after.autoload === false && cur.autoload === false
+          ? true
+          : cur.autoload,
       share: cur.share,
       rev: cur.rev + 1,
       updatedAt: at,
