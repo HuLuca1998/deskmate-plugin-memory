@@ -47,6 +47,26 @@ function syncShellAttrs() {
     if (clearSearch) clearSearch.hidden = !state.query;
     const searchKbd = document.getElementById("search-kbd");
     if (searchKbd) searchKbd.hidden = Boolean(state.query);
+    for (const [id, busy, idle, working] of [
+        [
+            "import-btn",
+            state.importing,
+            "导入 Markdown 记忆 (.md)",
+            "正在导入…"
+        ],
+        [
+            "export-btn",
+            state.exporting,
+            "导出全部记忆（一个 .md 文件）",
+            "正在导出…"
+        ]
+    ]){
+        const btn = document.getElementById(id);
+        if (!btn) continue;
+        btn.disabled = busy;
+        btn.setAttribute("aria-busy", String(busy));
+        btn.title = busy ? working : idle;
+    }
 }
 const currentFacets = ()=>computeFacetCounts(state.items, state.projects, state.filter, state.query, state.searchHits);
 const actions = createActions({
@@ -160,7 +180,7 @@ function renderModal() {
         input?.focus();
         input?.select();
     } else {
-        root.innerHTML = renderImportResultModal(state.modal.imported, state.modal.skipped);
+        root.innerHTML = renderImportResultModal(state.modal.imported, state.modal.skipped, state.modal.notes);
     }
 }
 function startCreate() {

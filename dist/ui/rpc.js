@@ -51,8 +51,10 @@ export class MemoryClient {
             to
         });
     }
-    exportAll() {
-        return this.call("export");
+    exportBundle() {
+        return this.call("export", {
+            bundle: true
+        });
     }
     importFiles(files) {
         return this.call("import", {

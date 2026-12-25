@@ -314,17 +314,19 @@ export function renderRenameTagModal(from) {
     </div>
   `;
 }
-export function renderImportResultModal(imported, skipped) {
+export function renderImportResultModal(imported, skipped, notes = []) {
     return `
     <div class="modal-backdrop" data-close-modal="1">
       <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="import-modal-title">
         <h3 id="import-modal-title" class="modal-title">导入完成</h3>
-        <p class="modal-desc">已导入 <strong class="num">${imported}</strong> 条记忆，跳过 <strong class="num">${skipped.length}</strong> 个文件：</p>
-        <div class="modal-list">
-          ${skipped.map((s)=>`<div class="modal-skip-item"><b>${esc(s.name)}</b><span>${esc(s.reason)}</span></div>`).join("")}
-        </div>
+        <p class="modal-desc">已导入 <strong class="num">${imported}</strong> 条记忆${skipped.length ? `，跳过 <strong class="num">${skipped.length}</strong> 个文件：` : "。"}</p>
+        ${skipped.length ? `<div class="modal-list">
+                ${skipped.map((s)=>`<div class="modal-skip-item"><b>${esc(s.name)}</b><span>${esc(s.reason)}</span></div>`).join("")}
+              </div>` : ""}
+        ${notes.map((n)=>`<p class="modal-desc">${esc(n)}</p>`).join("")}
+        <p class="modal-desc">导入的记忆都记成「我写的」。</p>
         <div class="modal-footer">
-          <button type="button" class="icon-btn md primary" data-close-modal="1" title="知道了" aria-label="知道了">${ICONS.save}</button>
+          <button type="button" class="text-btn" data-close-modal="1">知道了</button>
         </div>
       </div>
     </div>

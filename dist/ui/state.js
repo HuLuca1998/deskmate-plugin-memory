@@ -27,7 +27,9 @@ export function createInitialState() {
         error: null,
         remoteStale: false,
         budget: null,
-        modal: null
+        modal: null,
+        importing: false,
+        exporting: false
     };
 }
 export function draftFromRecord(m, links) {

@@ -49,7 +49,7 @@ export function renderShell(): string {
         </div>
         <div class="toolbar-actions">
           <button type="button" class="icon-btn" id="import-btn" title="导入 Markdown 记忆 (.md)" aria-label="导入 Markdown 记忆">${ICONS.upload}</button>
-          <button type="button" class="icon-btn" id="export-btn" title="导出全部记忆 (.md)" aria-label="导出全部记忆">${ICONS.download}</button>
+          <button type="button" class="icon-btn" id="export-btn" title="导出全部记忆（一个 .md 文件）" aria-label="导出全部记忆">${ICONS.download}</button>
           <button type="button" class="icon-btn primary" id="create-btn" title="新建记忆" aria-label="新建记忆">${ICONS.plus}</button>
         </div>
       </div>

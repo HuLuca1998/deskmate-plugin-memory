@@ -1,5 +1,5 @@
 import { autoloadFor } from "./context.js";
-import { exportFiles, importFiles } from "./io.js";
+import { bundleFiles, exportFiles, importFiles } from "./io.js";
 import * as owner from "./owner.js";
 import { withStore } from "./runtime.js";
 import { runTool, TOOL_SPECS } from "./tools.js";
@@ -91,9 +91,11 @@ export const commands = {
         };
     }),
     "memory.export": page((store, a)=>{
-        noArgs("导出", a);
-        return {
-            files: exportFiles(store)
+        const p = a == null ? {} : rec(a);
+        if (!p || Object.keys(p).some((k)=>k !== "bundle") || p.bundle !== undefined && typeof p.bundle !== "boolean") throw new InputError("导出的参数不对");
+        const files = exportFiles(store);
+        return p.bundle ? bundleFiles(files, store.nowIso().slice(0, 10)) : {
+            files
         };
     }),
     "memory.import": page((store, a)=>importFiles(store, rec(a)?.files), true)

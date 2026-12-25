@@ -272,7 +272,8 @@ test("页面命令：每个方法直接返回结果或抛错，成功写入才�
     ["revert", { id, rev: -1 }, /没有这一版/],
     ["renameTag", { from: "build", to: "" }, /标签不能为空/],
     ["search", { query: 7 }, /搜索词不对/],
-    ["export", { surplus: true }, /导出不接受参数/],
+    ["export", { surplus: true }, /导出的参数不对/],
+    ["export", { bundle: "yes" }, /导出的参数不对/],
     ["import", { files: null }, /文件不对/],
   ] as const;
   for (const [op, args, error] of cases) {

@@ -13,9 +13,9 @@ const slug = (s: string) =>
 
 const yamlStr = (s: string) => JSON.stringify(s);
 
-export function exportFiles(store: MemoryStore): { name: string; content: string }[] {
+export function exportFiles(store: MemoryStore): ExportFile[] {
   const used = new Set<string>();
-  const files: { name: string; content: string }[] = [];
+  const files: ExportFile[] = [];
   for (const m of store.memories.values()) {
     let name = `${slug(m.title)}.md`;
     if (used.has(name)) name = `${slug(m.title)}-${m.id}.md`;
@@ -41,6 +41,56 @@ export function exportFiles(store: MemoryStore): { name: string; content: string
     });
   }
   return files;
+}
+
+export interface ExportFile {
+  name: string;
+  content: string;
+}
+
+/**
+ * 合集：把导出的文件连成一个 Markdown 文件，主人下载一次就是全部。以前是一条记忆触发一次浏览器下载，
+ * 300 条就是 300 次（浏览器连着下多个文件会拦），中途关页面只下了一半也不知道。
+ * 头一行写明分隔用的标记，每个文件前面一行 `<!-- 标记 file=文件名 -->`；标记挑一个哪个文件里都没出现过的，
+ * 正文里写什么都不会被当成分隔行。导入时认这个格式（unbundle），拆回一条一个文件。
+ */
+const BUNDLE_HEAD = /^<!-- deskmate-memories v1 boundary=([A-Za-z0-9-]{1,64}) /;
+
+export function bundleFiles(files: ExportFile[], date: string): ExportFile & { count: number } {
+  let n = 0;
+  let boundary = "deskmate-memory-0";
+  while (files.some((f) => f.content.includes(boundary) || f.name.includes(boundary))) boundary = `deskmate-memory-${++n}`;
+  const parts = [
+    `<!-- deskmate-memories v1 boundary=${boundary} count=${files.length} -->`,
+    "<!-- Deskmate「记忆」导出的合集：一条记忆一段，段前是一行分隔。在「记忆」页点导入、选这个文件就能导回去。 -->",
+  ];
+  for (const f of files) {
+    // 文件名只是给人看的，分隔行是单行：名字里的换行去掉
+    parts.push("", `<!-- ${boundary} file=${f.name.replace(/[\r\n]+/g, " ")} -->`, f.content.replace(/\n+$/, ""));
+  }
+  return { name: `deskmate-memories-${date}.md`, content: `${parts.join("\n")}\n`, count: files.length };
+}
+
+/** 是合集就拆回一个个文件；不是（普通的一条一个文件）回 undefined */
+export function unbundle(content: string): ExportFile[] | undefined {
+  const doc = content.replace(/^\uFEFF/, "").trimStart();
+  const head = BUNDLE_HEAD.exec(doc.slice(0, 200));
+  if (!head) return undefined;
+  const open = `<!-- ${head[1]} file=`;
+  const out: ExportFile[] = [];
+  let cur: { name: string; lines: string[] } | undefined;
+  const flush = () => {
+    if (cur) out.push({ name: cur.name, content: `${cur.lines.join("\n").trim()}\n` });
+  };
+  for (const raw of doc.split("\n")) {
+    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+    if (line.startsWith(open) && line.endsWith(" -->")) {
+      flush();
+      cur = { name: line.slice(open.length, -4).trim().slice(0, 200) || "?", lines: [] };
+    } else cur?.lines.push(raw);
+  }
+  flush();
+  return out;
 }
 
 /** 一个文件最多多少字；frontmatter 里一行最多多少字（再长的那一行不读） */
@@ -140,8 +190,16 @@ export interface ImportResult {
  * 文件里写的状态照认（已归档的导进来还是归档的，不会全部复活）；「仅自己」照认；
  * 「开场带入」「非项目记忆可对外」不认——这两样要主人自己重新点，别人给的文件不能替主人打开。
  */
-export async function importFiles(store: MemoryStore, files: unknown): Promise<ImportResult> {
-  if (!Array.isArray(files) || files.length > MAX_FILES) throw new InputError("文件不对");
+export async function importFiles(store: MemoryStore, input: unknown): Promise<ImportResult> {
+  if (!Array.isArray(input) || input.length > MAX_FILES) throw new InputError("文件不对");
+  // 合集先拆开：里面每一段当一个文件，名字前面带上合集的名字
+  const files: unknown[] = [];
+  for (const f of input) {
+    const inner = typeof f?.content === "string" ? unbundle(f.content) : undefined;
+    if (!inner) files.push(f);
+    else for (const x of inner) files.push({ name: x.name, content: x.content });
+    if (files.length > MAX_FILES) throw new InputError(`文件太多了，一次最多导入 ${MAX_FILES} 条`);
+  }
   const skipped: { name: string; reason: string }[] = [];
   const idMap = new Map<string, string>();
   const pending: { memory: Memory; links: string[] }[] = [];
@@ -150,7 +208,8 @@ export async function importFiles(store: MemoryStore, files: unknown): Promise<I
   let autoloadOff = 0;
   let shareOff = 0;
   const now = Date.parse(store.nowIso());
-  for (const f of files) {
+  for (const item of files) {
+    const f = item as { name?: unknown; content?: unknown } | null;
     const name = typeof f?.name === "string" ? f.name.slice(0, 200) : "?";
     if (typeof f?.content !== "string") {
       skipped.push({ name, reason: "文件内容读不出来" });

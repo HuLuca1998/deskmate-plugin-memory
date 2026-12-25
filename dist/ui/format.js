@@ -135,6 +135,14 @@ export function formatBudgetNotice(budget, memoryChars = 0) {
         text: `已开启开场带入 · 当前预算 ${budget.used} / ${budget.limit} 字（还剩 ${remaining} 字）`
     };
 }
+export const IMPORT_MAX_FILES = 2000;
+export const IMPORT_MAX_BYTES = 32 * 1024 * 1024;
+export function importRefusal(files) {
+    if (files.length > IMPORT_MAX_FILES) return `一次最多导入 ${IMPORT_MAX_FILES} 个文件，这次选了 ${files.length} 个，请分几次导`;
+    const big = files.find((f)=>f.size > IMPORT_MAX_BYTES);
+    if (big) return `「${big.name}」太大了（超过 32 MB），不像是记忆文件`;
+    return null;
+}
 export function computeOrganizeNotice(items, projects, limits, status, nowMs = Date.now()) {
     const generalActive = items.filter((i)=>i.status === "active" && i.scope === "general").length;
     if (generalActive > limits.softGeneral) {

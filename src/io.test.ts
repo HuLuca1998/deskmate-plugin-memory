@@ -185,3 +185,56 @@ test("导入的文件自己指定的东西：项目号截到和页面一样长�
   assert.equal(r.imported, 0);
   assert.deepEqual(r.skipped.map((x) => x.reason), ["写的是项目记忆，但没有读到项目号", "写的是项目记忆，但没有读到项目号"]);
 });
+
+// ---- 导出成一个文件 ----
+
+import { bundleFiles, unbundle } from "./io.ts";
+import { host } from "./testing/fake-host.ts";
+
+test("导出成一个文件：合集拆回去和一条一个文件的一样；正文里写着分隔行模样的字也不会被拆错；导入合集等于导入那些文件", async () => {
+  const a = fresh();
+  const o = { audience: "owner" as const };
+  const x = await a.save({ title: "别关正式版", body: "只停开发态\n\n---\n\n第二段", scope: "general" }, o, { by: "owner" });
+  await a.save(
+    { title: "讲合集格式的", body: `分隔行长这样：\n<!-- deskmate-memory-0 file=假的.md -->\n看 [[${x.memory.id}]]`, scope: "general" },
+    o,
+    { by: "owner" },
+  );
+  await a.save({ title: "第三条", body: "b", scope: "general" }, o, { by: "owner" });
+  const files = exportFiles(a);
+  const bundle = bundleFiles(files, "2026-12-10");
+  assert.equal(bundle.name, "deskmate-memories-2026-12-10.md");
+  assert.equal(bundle.count, 3);
+  assert.match(bundle.content, /^<!-- deskmate-memories v1 boundary=deskmate-memory-1 count=3 -->\n/, "标记换了一个没出现过的");
+  assert.deepEqual(unbundle(bundle.content), files);
+  assert.deepEqual(unbundle(`\uFEFF\n${bundle.content.replace(/\n/g, "\r\n")}`)?.map((f) => f.name), files.map((f) => f.name), "BOM、回车换行也认");
+  assert.equal(unbundle(files[0]?.content ?? ""), undefined, "普通的一条一个文件不是合集");
+
+  const b = fresh();
+  const r = await importFiles(b, [{ name: bundle.name, content: bundle.content }]);
+  assert.deepEqual(r, { imported: 3, skipped: [] });
+  const again = byTitle(b, "讲合集格式的");
+  assert.equal(again?.body, `分隔行长这样：\n<!-- deskmate-memory-0 file=假的.md -->\n看 [[${byTitle(b, "别关正式版")?.id}]]`);
+  assert.equal(byTitle(b, "别关正式版")?.body, "只停开发态\n\n---\n\n第二段");
+});
+
+test("页面导出要的是一个文件：memory.export { bundle: true } 回名字、内容、条数；原样导回去全部「已经有了」；一个合集里太多条的拒掉", async () => {
+  const h = host();
+  await h.page("create", { title: "一", body: "正文一", scope: { type: "general" } });
+  await h.page("create", { title: "二", body: "正文二", scope: { type: "project", project: "pa" } });
+  const one = await h.page<{ name: string; content: string; count: number }>("export", { bundle: true });
+  assert.match(one.name, /^deskmate-memories-\d{4}-\d{2}-\d{2}\.md$/);
+  assert.equal(one.count, 2);
+  const back = await h.page<{ imported: number; skipped: { name: string; reason: string }[] }>("import", {
+    files: [{ name: one.name, content: one.content }],
+  });
+  assert.equal(back.imported, 0);
+  assert.deepEqual(back.skipped.map((s) => s.name).sort(), ["一.md", "二.md"]);
+  // 不带参数照旧是一条一个文件
+  assert.equal((await h.page<{ files: unknown[] }>("export")).files.length, 2);
+
+  const many = bundleFiles(Array.from({ length: 2001 }, (_, i) => ({ name: `${i}.md`, content: `---\nname: n${i}\n---\n\nb${i}\n` })), "2026-12-10");
+  const store = fresh();
+  await assert.rejects(importFiles(store, [{ name: many.name, content: many.content }]), /文件太多了，一次最多导入 2000 条/);
+  assert.equal(store.memories.size, 0);
+});

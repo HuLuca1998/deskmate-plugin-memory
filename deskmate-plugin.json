@@ -192,6 +192,14 @@
       "effect": "local"
     }
   ],
+  "commands": {
+    "memory.import": {
+      "timeout": 300
+    },
+    "memory.export": {
+      "timeout": 120
+    }
+  },
   "contributes": {
     "menu": [
       {

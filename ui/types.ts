@@ -167,9 +167,18 @@ export interface ExportFile {
   content: string;
 }
 
+/** 导出的合集：全部记忆连成的一个 Markdown 文件 */
+export interface ExportBundle {
+  name: string;
+  content: string;
+  count: number;
+}
+
 export interface ImportResponse {
   imported: number;
   skipped: { name: string; reason: string }[];
+  /** 导进来和文件里写的不一样、要主人知道的几句话（带入没开、可对外没开） */
+  notes?: string[];
 }
 
 export type ScopeFilter =

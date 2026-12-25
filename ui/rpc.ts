@@ -1,5 +1,6 @@
 import type {
   DetailResponse,
+  ExportBundle,
   ExportFile,
   ImportResponse,
   Kind,
@@ -88,8 +89,9 @@ export class MemoryClient {
     return this.call<{ changed: number }>("renameTag", { from, to });
   }
 
-  exportAll(): Promise<{ files: ExportFile[] }> {
-    return this.call<{ files: ExportFile[] }>("export");
+  /** 全部记忆连成一个文件（页面只下载这一个；不带参数的 export 是一条一个文件） */
+  exportBundle(): Promise<ExportBundle> {
+    return this.call<ExportBundle>("export", { bundle: true });
   }
 
   importFiles(files: ExportFile[]): Promise<ImportResponse> {

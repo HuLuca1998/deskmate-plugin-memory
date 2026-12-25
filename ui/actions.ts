@@ -5,6 +5,7 @@ import {
   charCount,
   deriveProjects,
   formatBudgetNotice,
+  importRefusal,
   normalizeTag,
   parseSearchQuery,
   selectVisibleItems,
@@ -355,43 +356,59 @@ export function createActions(deps: ActionDeps) {
     }
   }
 
+  /** 导出：全部记忆连成一个 Markdown 文件，只下载这一个（以前一条记忆触发一次下载，几百条时浏览器会拦） */
   async function handleExport(): Promise<void> {
     const client = getClient();
-    if (!client) return;
+    if (!client || state.exporting) return;
+    state.exporting = true;
+    renderList();
     try {
-      const { files } = await client.exportAll();
-      if (!files.length) {
-        toast("暂无记忆可导出");
-        return;
+      const bundle = await client.exportBundle();
+      if (!bundle.count) toast("暂无记忆可导出");
+      else {
+        downloadFile({ name: bundle.name, content: bundle.content });
+        toast(`已导出 ${bundle.count} 条记忆到一个文件：${bundle.name}`, "ok");
       }
-      toast(`正在导出 ${files.length} 个 Markdown 文件…`, "ok");
-      files.forEach((f, idx) => {
-        setTimeout(() => downloadFile(f), idx * 120);
-      });
     } catch (e) {
       toast(e instanceof Error ? e.message : "导出失败", "danger");
+    } finally {
+      state.exporting = false;
+      renderList();
     }
   }
 
   async function handleImportFiles(fileList: FileList | null, resetInput: () => void): Promise<void> {
     const client = getClient();
     if (!client || !fileList || fileList.length === 0) return;
+    // 上一批还没导完：不收第二批（点了没反应时再点一次，同样的文件就导两遍）
+    if (state.importing) return resetInput();
+    const picked = Array.from(fileList);
+    const refuse = importRefusal(picked.map((f) => ({ name: f.name, size: f.size })));
+    if (refuse) {
+      toast(refuse, "warn");
+      return resetInput();
+    }
+    state.importing = true;
+    renderList();
     try {
       const files: ExportFile[] = [];
-      for (const file of Array.from(fileList)) {
-        files.push({ name: file.name, content: await file.text() });
-      }
+      for (const file of picked) files.push({ name: file.name, content: await file.text() });
       const res = await client.importFiles(files);
       await loadList(false);
-      if (res.skipped.length > 0) {
-        state.modal = { kind: "importResult", imported: res.imported, skipped: res.skipped };
+      const notes = res.notes ?? [];
+      if (res.skipped.length > 0 || notes.length > 0) {
+        state.modal = { kind: "importResult", imported: res.imported, skipped: res.skipped, notes };
         renderModal();
       } else {
         toast(`已导入 ${res.imported} 条记忆`, "ok");
       }
     } catch (e) {
       toast(e instanceof Error ? e.message : "导入失败", "danger");
+      // 中途存不进去时前面几条已经进去了：把列表读成和后台一致的
+      void loadList(false);
     } finally {
+      state.importing = false;
+      renderList();
       resetInput();
     }
   }

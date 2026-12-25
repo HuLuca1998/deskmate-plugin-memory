@@ -36,6 +36,50 @@ export function exportFiles(store) {
     }
     return files;
 }
+const BUNDLE_HEAD = /^<!-- deskmate-memories v1 boundary=([A-Za-z0-9-]{1,64}) /;
+export function bundleFiles(files, date) {
+    let n = 0;
+    let boundary = "deskmate-memory-0";
+    while(files.some((f)=>f.content.includes(boundary) || f.name.includes(boundary)))boundary = `deskmate-memory-${++n}`;
+    const parts = [
+        `<!-- deskmate-memories v1 boundary=${boundary} count=${files.length} -->`,
+        "<!-- Deskmate「记忆」导出的合集：一条记忆一段，段前是一行分隔。在「记忆」页点导入、选这个文件就能导回去。 -->"
+    ];
+    for (const f of files){
+        parts.push("", `<!-- ${boundary} file=${f.name.replace(/[\r\n]+/g, " ")} -->`, f.content.replace(/\n+$/, ""));
+    }
+    return {
+        name: `deskmate-memories-${date}.md`,
+        content: `${parts.join("\n")}\n`,
+        count: files.length
+    };
+}
+export function unbundle(content) {
+    const doc = content.replace(/^\uFEFF/, "").trimStart();
+    const head = BUNDLE_HEAD.exec(doc.slice(0, 200));
+    if (!head) return undefined;
+    const open = `<!-- ${head[1]} file=`;
+    const out = [];
+    let cur;
+    const flush = ()=>{
+        if (cur) out.push({
+            name: cur.name,
+            content: `${cur.lines.join("\n").trim()}\n`
+        });
+    };
+    for (const raw of doc.split("\n")){
+        const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+        if (line.startsWith(open) && line.endsWith(" -->")) {
+            flush();
+            cur = {
+                name: line.slice(open.length, -4).trim().slice(0, 200) || "?",
+                lines: []
+            };
+        } else cur?.lines.push(raw);
+    }
+    flush();
+    return out;
+}
 const MAX_FILE_CHARS = 64_000;
 const MAX_LINE_CHARS = 4000;
 const MAX_FILES = 2000;
@@ -105,8 +149,18 @@ const clip = (s, n)=>[
     ].slice(0, n).join("");
 const sameKey = (scope, title, body)=>`${scope}\n${title}\n${body.replace(/\[\[m-[0-9a-z]{6}\]\]/g, "[[m]]")}`;
 const keyOf = (m)=>sameKey(m.scope.type === "project" ? `p:${m.scope.project}` : "g", m.title, m.body);
-export async function importFiles(store, files) {
-    if (!Array.isArray(files) || files.length > MAX_FILES) throw new InputError("文件不对");
+export async function importFiles(store, input) {
+    if (!Array.isArray(input) || input.length > MAX_FILES) throw new InputError("文件不对");
+    const files = [];
+    for (const f of input){
+        const inner = typeof f?.content === "string" ? unbundle(f.content) : undefined;
+        if (!inner) files.push(f);
+        else for (const x of inner)files.push({
+            name: x.name,
+            content: x.content
+        });
+        if (files.length > MAX_FILES) throw new InputError(`文件太多了，一次最多导入 ${MAX_FILES} 条`);
+    }
     const skipped = [];
     const idMap = new Map();
     const pending = [];
@@ -115,7 +169,8 @@ export async function importFiles(store, files) {
     let autoloadOff = 0;
     let shareOff = 0;
     const now = Date.parse(store.nowIso());
-    for (const f of files){
+    for (const item of files){
+        const f = item;
         const name = typeof f?.name === "string" ? f.name.slice(0, 200) : "?";
         if (typeof f?.content !== "string") {
             skipped.push({

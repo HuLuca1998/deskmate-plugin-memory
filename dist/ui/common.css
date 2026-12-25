@@ -240,6 +240,11 @@ textarea:focus-visible {
   pointer-events: none;
 }
 
+/* 正在导入、导出：禁用的同时呼吸一下，看得出在忙（只动 opacity） */
+.icon-btn[aria-busy="true"] {
+  animation: dm-breathe 1.2s ease-in-out infinite;
+}
+
 .icon-btn.primary {
   background: var(--primary);
   color: var(--primary-foreground);
@@ -517,6 +522,7 @@ textarea:focus-visible {
     animation-duration: var(--dur-1) !important;
     transition-duration: var(--dur-1) !important;
   }
-  .skel-bar, .skel-nav, .skel-pill { animation: dm-breathe 1.8s ease-in-out infinite !important; }
+  /* 减少动态效果：一直循环的呼吸（骨架、忙碌中的按钮）停掉，不是换成更快的闪 */
+  .skel-bar, .skel-nav, .skel-pill, .icon-btn[aria-busy="true"] { animation: none !important; }
   .icon-btn:active, .text-btn:active { transform: none !important; }
 }

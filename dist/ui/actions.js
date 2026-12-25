@@ -1,4 +1,4 @@
-import { charCount, deriveProjects, formatBudgetNotice, normalizeTag, parseSearchQuery, selectVisibleItems } from "./logic.js";
+import { charCount, deriveProjects, formatBudgetNotice, importRefusal, normalizeTag, parseSearchQuery, selectVisibleItems } from "./logic.js";
 import { draftFromRecord, resolveDraftScope } from "./state.js";
 import { DEFAULT_LIMITS } from "./types.js";
 export function createActions(deps) {
@@ -331,39 +331,56 @@ export function createActions(deps) {
     }
     async function handleExport() {
         const client = getClient();
-        if (!client) return;
+        if (!client || state.exporting) return;
+        state.exporting = true;
+        renderList();
         try {
-            const { files } = await client.exportAll();
-            if (!files.length) {
-                toast("暂无记忆可导出");
-                return;
+            const bundle = await client.exportBundle();
+            if (!bundle.count) toast("暂无记忆可导出");
+            else {
+                downloadFile({
+                    name: bundle.name,
+                    content: bundle.content
+                });
+                toast(`已导出 ${bundle.count} 条记忆到一个文件：${bundle.name}`, "ok");
             }
-            toast(`正在导出 ${files.length} 个 Markdown 文件…`, "ok");
-            files.forEach((f, idx)=>{
-                setTimeout(()=>downloadFile(f), idx * 120);
-            });
         } catch (e) {
             toast(e instanceof Error ? e.message : "导出失败", "danger");
+        } finally{
+            state.exporting = false;
+            renderList();
         }
     }
     async function handleImportFiles(fileList, resetInput) {
         const client = getClient();
         if (!client || !fileList || fileList.length === 0) return;
+        if (state.importing) return resetInput();
+        const picked = Array.from(fileList);
+        const refuse = importRefusal(picked.map((f)=>({
+                name: f.name,
+                size: f.size
+            })));
+        if (refuse) {
+            toast(refuse, "warn");
+            return resetInput();
+        }
+        state.importing = true;
+        renderList();
         try {
             const files = [];
-            for (const file of Array.from(fileList)){
-                files.push({
-                    name: file.name,
-                    content: await file.text()
-                });
-            }
+            for (const file of picked)files.push({
+                name: file.name,
+                content: await file.text()
+            });
             const res = await client.importFiles(files);
             await loadList(false);
-            if (res.skipped.length > 0) {
+            const notes = res.notes ?? [];
+            if (res.skipped.length > 0 || notes.length > 0) {
                 state.modal = {
                     kind: "importResult",
                     imported: res.imported,
-                    skipped: res.skipped
+                    skipped: res.skipped,
+                    notes
                 };
                 renderModal();
             } else {
@@ -371,7 +388,10 @@ export function createActions(deps) {
             }
         } catch (e) {
             toast(e instanceof Error ? e.message : "导入失败", "danger");
+            void loadList(false);
         } finally{
+            state.importing = false;
+            renderList();
             resetInput();
         }
     }

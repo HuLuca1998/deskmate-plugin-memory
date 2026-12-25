@@ -40,7 +40,7 @@ export interface DraftMemory {
 export type ModalState =
   | { kind: "delete"; id: string; title: string }
   | { kind: "renameTag"; from: string }
-  | { kind: "importResult"; imported: number; skipped: { name: string; reason: string }[] }
+  | { kind: "importResult"; imported: number; skipped: { name: string; reason: string }[]; notes: string[] }
   | null;
 
 export interface AppState {
@@ -70,6 +70,9 @@ export interface AppState {
   remoteStale: boolean;
   budget: BudgetInfo | null;
   modal: ModalState;
+  /** 正在导入、正在导出：按钮禁用，免得没反应时再点一次 */
+  importing: boolean;
+  exporting: boolean;
 }
 
 export function createInitialState(): AppState {
@@ -100,6 +103,8 @@ export function createInitialState(): AppState {
     remoteStale: false,
     budget: null,
     modal: null,
+    importing: false,
+    exporting: false,
   };
 }
 

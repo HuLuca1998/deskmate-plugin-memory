@@ -173,6 +173,19 @@ export function formatBudgetNotice(
   };
 }
 
+/** 一次最多选多少个文件、一个文件最大多少字节（和后台 io.ts 的上限对着：2000 个；合集可以很大，单个封顶 32 MB） */
+export const IMPORT_MAX_FILES = 2000;
+export const IMPORT_MAX_BYTES = 32 * 1024 * 1024;
+
+/** 选的这批文件能不能导：不能的话回一句给主人看的原因（当场说，不等读完、传给后台再被拒） */
+export function importRefusal(files: { name: string; size: number }[]): string | null {
+  if (files.length > IMPORT_MAX_FILES)
+    return `一次最多导入 ${IMPORT_MAX_FILES} 个文件，这次选了 ${files.length} 个，请分几次导`;
+  const big = files.find((f) => f.size > IMPORT_MAX_BYTES);
+  if (big) return `「${big.name}」太大了（超过 32 MB），不像是记忆文件`;
+  return null;
+}
+
 export interface OrganizeNotice {
   kind: "stale" | "softLimit";
   message: string;

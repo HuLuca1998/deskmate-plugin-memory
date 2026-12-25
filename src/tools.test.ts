@@ -42,3 +42,17 @@ test("命令：每个工具都有同名命令，约定的 context、receipt 也�
   for (const op of ["list", "detail", "search", "create", "patch", "setStatus", "remove", "revert", "renameTag", "export", "import"])
     assert.equal(typeof commands[`memory.${op}`], "function", op);
 });
+
+test("清单：导入、导出配了比默认 30 秒长的命令超时，名字对得上真有的命令，在宿主收的 1～600 秒里", async () => {
+  const m = JSON.parse(fs.readFileSync(new URL("../deskmate-plugin.json", import.meta.url), "utf8"));
+  const { commands } = await import("./main.ts");
+  const timeouts = m.commands as Record<string, { timeout: number }>;
+  assert.ok(timeouts["memory.import"].timeout >= 120, "大批量导入");
+  assert.ok(timeouts["memory.export"].timeout > 30);
+  for (const [name, opts] of Object.entries(timeouts)) {
+    assert.equal(typeof commands[name], "function", name);
+    assert.match(name, /^[a-z][a-zA-Z0-9._-]{0,63}$/);
+    assert.ok(Number.isInteger(opts.timeout) && opts.timeout >= 1 && opts.timeout <= 600, name);
+    assert.deepEqual(Object.keys(opts), ["timeout"]);
+  }
+});

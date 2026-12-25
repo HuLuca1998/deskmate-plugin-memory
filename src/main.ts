@@ -1,5 +1,5 @@
 import { autoloadFor } from "./context.ts";
-import { exportFiles, importFiles } from "./io.ts";
+import { bundleFiles, exportFiles, importFiles } from "./io.ts";
 import * as owner from "./owner.ts";
 import { type HostPort, withStore } from "./runtime.ts";
 import type { MemoryStore } from "./store.ts";
@@ -121,9 +121,13 @@ export const commands: Record<string, Command> = {
     if (typeof q !== "string") throw new InputError("搜索词不对");
     return { hits: store.rank(q.slice(0, 500)) };
   }),
+  // 不带参数：一条一个文件（frontmatter 跟 Claude Code 自动记忆兼容）；{ bundle: true }：连成一个文件，页面下载这个
   "memory.export": page((store, a) => {
-    noArgs("导出", a);
-    return { files: exportFiles(store) };
+    const p = a == null ? {} : rec(a);
+    if (!p || Object.keys(p).some((k) => k !== "bundle") || (p.bundle !== undefined && typeof p.bundle !== "boolean"))
+      throw new InputError("导出的参数不对");
+    const files = exportFiles(store);
+    return p.bundle ? bundleFiles(files, store.nowIso().slice(0, 10)) : { files };
   }),
   "memory.import": page((store, a) => importFiles(store, rec(a)?.files), true),
 };
