@@ -239,6 +239,18 @@ export function readImport(v: unknown): ImportResponse {
   };
 }
 
+/** memory.changed 带来的：改了哪几条（null 是说不准），是不是这个页面自己发起的那次写入 */
+export interface ChangeEvent {
+  ids: string[] | null;
+  own: boolean;
+}
+
+export function readChanged(v: unknown, me: string): ChangeEvent {
+  const r = rec(v);
+  const ids = Array.isArray(r?.ids) ? r.ids.flatMap((x) => memoryId(x) ?? []) : null;
+  return { ids: ids?.length ? ids : null, own: typeof r?.client === "string" && r.client === me };
+}
+
 export function readBundle(v: unknown): ExportBundle {
   const r = rec(v);
   if (!r || typeof r.content !== "string") throw new Error("后台回的导出文件不成形");

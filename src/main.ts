@@ -13,7 +13,9 @@ import { InputError, ownerText, rec } from "./validate.ts";
  * - receipt：主人在对话里点回执的撤回、恢复；
  * - context：对话第一轮发出前给开场带入（宿主限时 800 毫秒）；
  * - memory.*：「记忆」页经 ctx.call 调的方法。
- * 改了记忆就 ctx.emit("memory.changed")，开着的「记忆」页重读列表。
+ * 改了记忆就 ctx.emit("memory.changed", { ids?, client? })，开着的「记忆」页重读列表：
+ * ids 是改了哪几条（没有就是说不准，页面当成都可能变了），client 是发起这次写入的页面自己报的记号
+ * （页面收到自己的那次不用再刷一遍，也不该把它当成「别处改了」）。
  */
 
 interface Ctx extends HostPort {
@@ -23,7 +25,15 @@ interface Ctx extends HostPort {
 
 type Command = (params: unknown, ctx: Ctx) => Promise<unknown>;
 
-const changed = (ctx: Ctx) => ctx.emit("memory.changed", {}).catch(() => {});
+const changed = (ctx: Ctx, what: { ids?: string[]; client?: string } = {}) =>
+  ctx.emit("memory.changed", what).catch(() => {});
+
+const ID = /^m-[0-9a-z]{6}$/;
+const idsOf = (...vs: unknown[]): string[] => [
+  ...new Set(vs.flat().filter((v): v is string => typeof v === "string" && ID.test(v))),
+];
+/** 一批 { id } 里的 id */
+const refIds = (v: unknown): unknown[] => (Array.isArray(v) ? v.map((x) => rec(x)?.id) : []);
 
 /** 一个工具：写成功了才推 changed */
 const tool =
@@ -32,8 +42,9 @@ const tool =
     const out = await withStore(ctx, (store) => runTool(store, name, params, ctx.origin));
     const local = TOOL_SPECS.find((t) => t.name === name)?.effect === "local";
     // 没写成（参数错）、内容没变什么都没写的，不推
-    const unchanged = "structuredContent" in out && out.structuredContent?.unchanged === true;
-    if (local && !("isError" in out && out.isError) && !unchanged) await changed(ctx);
+    const s = "structuredContent" in out ? out.structuredContent : undefined;
+    if (local && !("isError" in out && out.isError) && s?.unchanged !== true)
+      await changed(ctx, { ids: idsOf(s?.id, s?.archived) });
     return out;
   };
 
@@ -53,7 +64,16 @@ const page =
     } catch (e) {
       throw forOwner(e);
     }
-    if (mutating && wrote(out)) await changed(ctx);
+    if (mutating && wrote(out)) {
+      const r = rec(out);
+      // 改了哪几条：结果里的那条、被删的那条、顺带归档的；标签改名、导入这种一批的不列（页面当成都可能变了）
+      const ids = idsOf(rec(r?.memory)?.id, r?.removed, refIds(r?.superseded));
+      const client = rec(params)?.client;
+      await changed(ctx, {
+        ...(ids.length ? { ids } : {}),
+        ...(typeof client === "string" && client.length <= 64 ? { client } : {}),
+      });
+    }
     return out;
   };
 

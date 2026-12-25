@@ -386,3 +386,24 @@ export function defaultFilter() {
         peerOnly: false
     };
 }
+export function mergeChangedIds(pending, next) {
+    if (!pending) return {
+        ids: next.ids
+    };
+    if (pending.ids === null || next.ids === null) return {
+        ids: null
+    };
+    return {
+        ids: [
+            ...new Set([
+                ...pending.ids,
+                ...next.ids
+            ])
+        ]
+    };
+}
+export function detailEffect(ids, view) {
+    if (!view.selectedId || !view.editing) return "none";
+    if (ids !== null && !ids.includes(view.selectedId)) return "none";
+    return view.dirty ? "stale" : "reload";
+}

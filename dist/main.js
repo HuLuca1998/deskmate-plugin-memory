@@ -4,12 +4,19 @@ import * as owner from "./owner.js";
 import { withStore } from "./runtime.js";
 import { runTool, TOOL_SPECS } from "./tools.js";
 import { InputError, ownerText, rec } from "./validate.js";
-const changed = (ctx)=>ctx.emit("memory.changed", {}).catch(()=>{});
+const changed = (ctx, what = {})=>ctx.emit("memory.changed", what).catch(()=>{});
+const ID = /^m-[0-9a-z]{6}$/;
+const idsOf = (...vs)=>[
+        ...new Set(vs.flat().filter((v)=>typeof v === "string" && ID.test(v)))
+    ];
+const refIds = (v)=>Array.isArray(v) ? v.map((x)=>rec(x)?.id) : [];
 const tool = (name)=>async (params, ctx)=>{
         const out = await withStore(ctx, (store)=>runTool(store, name, params, ctx.origin));
         const local = TOOL_SPECS.find((t)=>t.name === name)?.effect === "local";
-        const unchanged = "structuredContent" in out && out.structuredContent?.unchanged === true;
-        if (local && !("isError" in out && out.isError) && !unchanged) await changed(ctx);
+        const s = "structuredContent" in out ? out.structuredContent : undefined;
+        if (local && !("isError" in out && out.isError) && s?.unchanged !== true) await changed(ctx, {
+            ids: idsOf(s?.id, s?.archived)
+        });
         return out;
     };
 const forOwner = (e)=>e instanceof InputError ? new Error(ownerText(e)) : e;
@@ -20,7 +27,19 @@ const page = (fn, mutating = false)=>async (params, ctx)=>{
         } catch (e) {
             throw forOwner(e);
         }
-        if (mutating && wrote(out)) await changed(ctx);
+        if (mutating && wrote(out)) {
+            const r = rec(out);
+            const ids = idsOf(rec(r?.memory)?.id, r?.removed, refIds(r?.superseded));
+            const client = rec(params)?.client;
+            await changed(ctx, {
+                ...ids.length ? {
+                    ids
+                } : {},
+                ...typeof client === "string" && client.length <= 64 ? {
+                    client
+                } : {}
+            });
+        }
         return out;
     };
 function wrote(out) {

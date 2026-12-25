@@ -269,6 +269,14 @@ export function readImport(v) {
         } : {}
     };
 }
+export function readChanged(v, me) {
+    const r = rec(v);
+    const ids = Array.isArray(r?.ids) ? r.ids.flatMap((x)=>memoryId(x) ?? []) : null;
+    return {
+        ids: ids?.length ? ids : null,
+        own: typeof r?.client === "string" && r.client === me
+    };
+}
 export function readBundle(v) {
     const r = rec(v);
     if (!r || typeof r.content !== "string") throw new Error("后台回的导出文件不成形");

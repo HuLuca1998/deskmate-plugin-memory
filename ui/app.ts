@@ -9,8 +9,10 @@ import { ICONS } from "./icons.ts";
 import {
   computeFacetCounts,
   computeOrganizeNotice,
+  detailEffect,
   esc,
   hasActiveFilters,
+  mergeChangedIds,
   parseSearchQuery,
 } from "./logic.ts";
 import {
@@ -40,6 +42,8 @@ let client: MemoryClient | null = null;
 let offChanged: (() => void) | undefined;
 let offTheme: (() => void) | undefined;
 let changedTimer: ReturnType<typeof setTimeout> | undefined;
+/** 80 毫秒里攒着的几次「别处改了」 */
+let pendingChange: { ids: string[] | null } | undefined;
 let eventsBound = false;
 
 const slot = (name: string): HTMLElement | null => appEl.querySelector(`[data-slot="${name}"]`);
@@ -276,18 +280,25 @@ async function boot(): Promise<void> {
 
     offChanged?.();
     client = new MemoryClient(ctx);
-    offChanged = client.onChanged(() => {
+    offChanged = client.onChanged((e) => {
+      // 这个页面自己发起的写入：发起的那个动作自己会重读，不用再刷一遍；
+      // 更不能把它当成「别处改了」——以前草稿没保存时点一下带入开关，就冒出「后台已有更新」的横幅
+      if (e.own) return;
+      pendingChange = mergeChangedIds(pendingChange, e);
       clearTimeout(changedTimer);
       changedTimer = setTimeout(async () => {
+        const change = pendingChange;
+        pendingChange = undefined;
         await actions.loadList(false);
-        if (state.selectedId && state.draft?.mode === "edit") {
-          if (state.draft.dirty) {
-            state.remoteStale = true;
-            renderDetail();
-          } else {
-            await actions.selectMemory(state.selectedId);
-          }
-        }
+        const effect = detailEffect(change?.ids ?? null, {
+          selectedId: state.selectedId,
+          editing: state.draft?.mode === "edit",
+          dirty: state.draft?.dirty === true,
+        });
+        if (effect === "stale") {
+          state.remoteStale = true;
+          renderDetail();
+        } else if (effect === "reload" && state.selectedId) await actions.selectMemory(state.selectedId);
       }, 80);
     });
 

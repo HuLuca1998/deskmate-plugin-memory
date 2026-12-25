@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createActions } from "./actions.ts";
-import { importRefusal } from "./logic.ts";
-import { readBundle, readDetail, readHits, readImport, readLimits, readList, readPatch } from "./read.ts";
+import { detailEffect, importRefusal, mergeChangedIds } from "./logic.ts";
+import { readBundle, readChanged, readDetail, readHits, readImport, readLimits, readList, readPatch } from "./read.ts";
 import { MemoryClient } from "./rpc.ts";
 import { createInitialState } from "./state.ts";
 import { DEFAULT_LIMITS } from "./types.ts";
@@ -190,4 +190,66 @@ test("搜索没搜成：不接着用上一个词的命中，退回本地匹配�
   await p.actions.runSearch("部署流程");
   assert.equal(p.state.searchHits, null);
   assert.deepEqual(p.toasts, ["搜索超时"]);
+});
+
+test("memory.changed：认得出是不是自己发起的写入；改了哪几条读不出来就当说不准", () => {
+  assert.deepEqual(readChanged({ ids: ["m-aaaaaa", "x", 7], client: "me" }, "me"), { ids: ["m-aaaaaa"], own: true });
+  assert.deepEqual(readChanged({ ids: ["m-aaaaaa"], client: "别的窗口" }, "me"), { ids: ["m-aaaaaa"], own: false });
+  assert.deepEqual(readChanged({ ids: ["m-aaaaaa"] }, "me"), { ids: ["m-aaaaaa"], own: false }, "agent 写的没有记号");
+  for (const odd of [{}, null, "x", { ids: [] }, { ids: "m-aaaaaa" }, { client: 7 }])
+    assert.deepEqual(readChanged(odd, "me"), { ids: null, own: false });
+});
+
+test("页面的写入都带上自己的记号；收到 memory.changed 时把读好的事件交出去", async () => {
+  const calls: { method: string; args: unknown }[] = [];
+  let push: (data: unknown) => void = () => {};
+  const client = new MemoryClient(
+    {
+      call: (async (method: string, args?: unknown) => {
+        calls.push({ method, args });
+        return { memory: record("m-aaaaaa"), changed: 1, imported: 0, skipped: [], items: [], hits: [] };
+      }) as never,
+      onMessage: (_topic, fn) => {
+        push = fn;
+        return () => {};
+      },
+    },
+    "tok-1",
+  );
+  await client.create({ kind: "user", title: "t", body: "b", scope: { type: "general" } });
+  await client.patch({ id: "m-aaaaaa", body: "b2" });
+  await client.setStatus("m-aaaaaa", "archived");
+  await client.revert("m-aaaaaa", 1);
+  await client.renameTag("a", "b");
+  await client.importFiles([]);
+  await client.remove("m-aaaaaa");
+  assert.deepEqual(calls.map((c) => (c.args as { client?: string }).client), Array(7).fill("tok-1"));
+  await client.list();
+  await client.search("x");
+  assert.deepEqual(calls.slice(7).map((c) => c.args), [undefined, { query: "x" }], "只读的不带");
+  const seen: unknown[] = [];
+  client.onChanged((e) => seen.push(e));
+  push({ ids: ["m-aaaaaa"], client: "tok-1" });
+  push({ ids: ["m-bbbbbb"] });
+  assert.deepEqual(seen, [
+    { ids: ["m-aaaaaa"], own: true },
+    { ids: ["m-bbbbbb"], own: false },
+  ]);
+  assert.notEqual(new MemoryClient({ call: (async () => ({})) as never, onMessage: () => () => {} }).token, "", "不给就自己生成一个");
+});
+
+test("别处改了记忆：改的不是眼前这条就不动详情；是这条、没在改就换成最新的；有没保存的修改只出横幅", () => {
+  const view = { selectedId: "m-aaaaaa", editing: true, dirty: false };
+  assert.equal(detailEffect(["m-bbbbbb"], view), "none", "agent 写了别的一条");
+  assert.equal(detailEffect(["m-bbbbbb", "m-aaaaaa"], view), "reload");
+  assert.equal(detailEffect(null, view), "reload", "说不准改了谁：当成可能改了它");
+  assert.equal(detailEffect(["m-aaaaaa"], { ...view, dirty: true }), "stale");
+  assert.equal(detailEffect(["m-bbbbbb"], { ...view, dirty: true }), "none");
+  assert.equal(detailEffect(["m-aaaaaa"], { ...view, editing: false }), "none", "在新建，没有眼前这条");
+  assert.equal(detailEffect(null, { selectedId: null, editing: false, dirty: false }), "none");
+  // 80 毫秒里攒着的几次合成一次
+  assert.deepEqual(mergeChangedIds(undefined, { ids: ["m-aaaaaa"] }), { ids: ["m-aaaaaa"] });
+  assert.deepEqual(mergeChangedIds({ ids: ["m-aaaaaa"] }, { ids: ["m-bbbbbb", "m-aaaaaa"] }), { ids: ["m-aaaaaa", "m-bbbbbb"] });
+  assert.deepEqual(mergeChangedIds({ ids: ["m-aaaaaa"] }, { ids: null }), { ids: null });
+  assert.deepEqual(mergeChangedIds({ ids: null }, { ids: ["m-aaaaaa"] }), { ids: null });
 });

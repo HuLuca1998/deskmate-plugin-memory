@@ -470,3 +470,28 @@ export function hasActiveFilters(filter: FilterState, queryTags: string[] = []):
 export function defaultFilter(): FilterState {
   return { scope: { type: "all" }, kind: "all", tags: [], source: "all", status: "active", peerOnly: false };
 }
+
+/** 攒着的几次 memory.changed 合成一次：改了哪几条（null 是说不准，有一次说不准就都说不准） */
+export function mergeChangedIds(
+  pending: { ids: string[] | null } | undefined,
+  next: { ids: string[] | null },
+): { ids: string[] | null } {
+  if (!pending) return { ids: next.ids };
+  if (pending.ids === null || next.ids === null) return { ids: null };
+  return { ids: [...new Set([...pending.ids, ...next.ids])] };
+}
+
+/**
+ * 别处改了记忆之后，右边正开着的这条详情怎么办：
+ * - none：改的不是它（agent 写了别的一条），不动——不然预览被切回编辑、标签框里没回车的字没了、滚动回顶；
+ * - reload：改的是它、主人没在改，换成最新的；
+ * - stale：改的是它、主人有没保存的修改，只出横幅，不动草稿。
+ */
+export function detailEffect(
+  ids: string[] | null,
+  view: { selectedId: string | null; editing: boolean; dirty: boolean },
+): "none" | "reload" | "stale" {
+  if (!view.selectedId || !view.editing) return "none";
+  if (ids !== null && !ids.includes(view.selectedId)) return "none";
+  return view.dirty ? "stale" : "reload";
+}

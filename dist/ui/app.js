@@ -2,7 +2,7 @@ import { connect } from "/__deskmate/sdk.js";
 import { createActions } from "./actions.js";
 import { bindAppEvents } from "./events.js";
 import { ICONS } from "./icons.js";
-import { computeFacetCounts, computeOrganizeNotice, esc, hasActiveFilters, parseSearchQuery } from "./logic.js";
+import { computeFacetCounts, computeOrganizeNotice, detailEffect, esc, hasActiveFilters, mergeChangedIds, parseSearchQuery } from "./logic.js";
 import { renderDeleteModal, renderDetailPane, renderImportResultModal, renderRenameTagModal } from "./render-detail.js";
 import { renderFilters, renderListItems, renderListSubbar, renderNoticeBar, renderProjectsListItems, renderShell, renderTagsListItems } from "./render-list.js";
 import { MemoryClient } from "./rpc.js";
@@ -14,6 +14,7 @@ let client = null;
 let offChanged;
 let offTheme;
 let changedTimer;
+let pendingChange;
 let eventsBound = false;
 const slot = (name)=>appEl.querySelector(`[data-slot="${name}"]`);
 function applyTheme(theme) {
@@ -227,18 +228,23 @@ async function boot() {
         offTheme = ctx.onTheme(applyTheme);
         offChanged?.();
         client = new MemoryClient(ctx);
-        offChanged = client.onChanged(()=>{
+        offChanged = client.onChanged((e)=>{
+            if (e.own) return;
+            pendingChange = mergeChangedIds(pendingChange, e);
             clearTimeout(changedTimer);
             changedTimer = setTimeout(async ()=>{
+                const change = pendingChange;
+                pendingChange = undefined;
                 await actions.loadList(false);
-                if (state.selectedId && state.draft?.mode === "edit") {
-                    if (state.draft.dirty) {
-                        state.remoteStale = true;
-                        renderDetail();
-                    } else {
-                        await actions.selectMemory(state.selectedId);
-                    }
-                }
+                const effect = detailEffect(change?.ids ?? null, {
+                    selectedId: state.selectedId,
+                    editing: state.draft?.mode === "edit",
+                    dirty: state.draft?.dirty === true
+                });
+                if (effect === "stale") {
+                    state.remoteStale = true;
+                    renderDetail();
+                } else if (effect === "reload" && state.selectedId) await actions.selectMemory(state.selectedId);
             }, 80);
         });
         await actions.loadList(true);

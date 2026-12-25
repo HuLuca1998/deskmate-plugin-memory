@@ -1,5 +1,7 @@
 import {
+  type ChangeEvent,
   readBundle,
+  readChanged,
   readDetail,
   readHits,
   readImport,
@@ -51,8 +53,11 @@ export interface PatchPayload {
 
 export class MemoryClient {
   private readonly ctx: Pick<PageContext, "call" | "onMessage">;
-  constructor(ctx: Pick<PageContext, "call" | "onMessage">) {
+  /** 这个页面的记号：写入时带给后台，后台推 memory.changed 时原样带回来，页面认得出哪次是自己写的 */
+  readonly token: string;
+  constructor(ctx: Pick<PageContext, "call" | "onMessage">, token = newToken()) {
     this.ctx = ctx;
+    this.token = token;
   }
 
   /** 调后台的 memory.<op>。回来的东西当 unknown：下面每个方法都过一遍 read.ts 再交出去，页面只用下面那些方法 */
@@ -60,9 +65,14 @@ export class MemoryClient {
     return this.ctx.call<T>(`memory.${op}`, args);
   }
 
-  /** 记忆改了（页面自己、agent、回执撤回都算）：插件的命令改完推 memory.changed */
-  onChanged(fn: () => void): () => void {
-    return this.ctx.onMessage("memory.changed", () => fn());
+  /** 写入：带上这个页面的记号 */
+  private write(op: string, args: Record<string, unknown>): Promise<unknown> {
+    return this.call(op, { ...args, client: this.token });
+  }
+
+  /** 记忆改了（页面自己、agent、回执撤回都算）：插件的命令改完推 memory.changed，带着改了哪几条、谁发起的 */
+  onChanged(fn: (e: ChangeEvent) => void): () => void {
+    return this.ctx.onMessage("memory.changed", (data) => fn(readChanged(data, this.token)));
   }
 
   async list(): Promise<ListResponse> {
@@ -78,27 +88,27 @@ export class MemoryClient {
   }
 
   async create(payload: CreatePayload): Promise<PatchResponse> {
-    return readPatch(await this.call("create", payload));
+    return readPatch(await this.write("create", { ...payload }));
   }
 
   async patch(payload: PatchPayload): Promise<PatchResponse> {
-    return readPatch(await this.call("patch", payload));
+    return readPatch(await this.write("patch", { ...payload }));
   }
 
   async setStatus(id: string, status: "active" | "archived"): Promise<{ memory: MemoryRecord }> {
-    return { memory: must(readRecord(rec(await this.call("setStatus", { id, status }))?.memory)) };
+    return { memory: must(readRecord(rec(await this.write("setStatus", { id, status }))?.memory)) };
   }
 
   async remove(id: string): Promise<void> {
-    await this.call("remove", { id });
+    await this.write("remove", { id });
   }
 
   async revert(id: string, rev: number): Promise<{ memory: MemoryRecord }> {
-    return { memory: must(readRecord(rec(await this.call("revert", { id, rev }))?.memory)) };
+    return { memory: must(readRecord(rec(await this.write("revert", { id, rev }))?.memory)) };
   }
 
   async renameTag(from: string, to: string): Promise<{ changed: number }> {
-    const n = rec(await this.call("renameTag", { from, to }))?.changed;
+    const n = rec(await this.write("renameTag", { from, to }))?.changed;
     return { changed: typeof n === "number" && Number.isFinite(n) ? n : 0 };
   }
 
@@ -108,9 +118,11 @@ export class MemoryClient {
   }
 
   async importFiles(files: ExportFile[]): Promise<ImportResponse> {
-    return readImport(await this.call("import", { files }));
+    return readImport(await this.write("import", { files }));
   }
 }
+
+const newToken = (): string => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
 
 const rec = (v: unknown): Record<string, unknown> | undefined =>
   typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;

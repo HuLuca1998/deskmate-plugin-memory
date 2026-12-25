@@ -241,3 +241,36 @@ test("主人保存时，指向已经不存在的记忆的关联自己掉，不�
   assert.deepEqual(saved.memory.links, []);
   assert.match(saved.memory.updatedAt, /^2026-12-10T00:00:\d\d\.000Z$/, "不是墙上的钟");
 });
+
+test("memory.changed 带上改了哪几条、是哪个页面发起的：页面认得出自己的写入，别处的改动知道动没动到眼前这条", async () => {
+  const h = host();
+  const last = () => h.sent.at(-1);
+  const a = await h.page("create", { title: "t", body: "b", scope: { type: "general" }, client: "page-1" });
+  const id = a.memory.id;
+  assert.deepEqual(last(), { topic: "memory.changed", data: { ids: [id], client: "page-1" } });
+  await h.page("patch", { id, body: "b2", client: "page-1" });
+  assert.deepEqual(last()?.data, { ids: [id], client: "page-1" });
+  await h.page("patch", { id, body: "b3" });
+  assert.deepEqual(last()?.data, { ids: [id] }, "没报记号的就不带");
+  await h.page("patch", { id, body: "b4", client: "x".repeat(65) });
+  assert.deepEqual(last()?.data, { ids: [id] }, "记号太长的不带");
+
+  const old = await h.tool("memory_save", { title: "agent 的旧", body: "b" });
+  assert.deepEqual(last()?.data, { ids: [old.structuredContent.id] });
+  const neu = await h.tool("memory_save", {
+    title: "agent 的新",
+    body: "b",
+    links: [{ to: old.structuredContent.id, rel: "supersedes" }],
+  });
+  assert.deepEqual(last()?.data, { ids: [neu.structuredContent.id, old.structuredContent.id] }, "顺带归档的那条也算改了");
+  await h.run("receipt", { action: "undo", receipt: neu.view?.receipt.id });
+  assert.deepEqual(last()?.data, {}, "撤回牵连几条说不准：不列，页面当成都可能变了");
+
+  await h.page("renameTag", { from: "nope", to: "x", client: "page-1" });
+  await h.page("patch", { id, tags: ["a"], client: "page-1" });
+  await h.page("renameTag", { from: "a", to: "b", client: "page-1" });
+  assert.deepEqual(last()?.data, { client: "page-1" }, "一批改的不列 id");
+  await h.page("setStatus", { id, status: "archived", client: "page-1" });
+  await h.page("remove", { id, client: "page-1" });
+  assert.deepEqual(last()?.data, { ids: [id], client: "page-1" });
+});

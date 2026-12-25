@@ -1,14 +1,22 @@
-import { readBundle, readDetail, readHits, readImport, readList, readPatch, readRecord } from "./read.js";
+import { readBundle, readChanged, readDetail, readHits, readImport, readList, readPatch, readRecord } from "./read.js";
 export class MemoryClient {
     ctx;
-    constructor(ctx){
+    token;
+    constructor(ctx, token = newToken()){
         this.ctx = ctx;
+        this.token = token;
     }
     call(op, args) {
         return this.ctx.call(`memory.${op}`, args);
     }
+    write(op, args) {
+        return this.call(op, {
+            ...args,
+            client: this.token
+        });
+    }
     onChanged(fn) {
-        return this.ctx.onMessage("memory.changed", ()=>fn());
+        return this.ctx.onMessage("memory.changed", (data)=>fn(readChanged(data, this.token)));
     }
     async list() {
         return readList(await this.call("list"));
@@ -26,34 +34,38 @@ export class MemoryClient {
         };
     }
     async create(payload) {
-        return readPatch(await this.call("create", payload));
+        return readPatch(await this.write("create", {
+            ...payload
+        }));
     }
     async patch(payload) {
-        return readPatch(await this.call("patch", payload));
+        return readPatch(await this.write("patch", {
+            ...payload
+        }));
     }
     async setStatus(id, status) {
         return {
-            memory: must(readRecord(rec(await this.call("setStatus", {
+            memory: must(readRecord(rec(await this.write("setStatus", {
                 id,
                 status
             }))?.memory))
         };
     }
     async remove(id) {
-        await this.call("remove", {
+        await this.write("remove", {
             id
         });
     }
     async revert(id, rev) {
         return {
-            memory: must(readRecord(rec(await this.call("revert", {
+            memory: must(readRecord(rec(await this.write("revert", {
                 id,
                 rev
             }))?.memory))
         };
     }
     async renameTag(from, to) {
-        const n = rec(await this.call("renameTag", {
+        const n = rec(await this.write("renameTag", {
             from,
             to
         }))?.changed;
@@ -67,11 +79,12 @@ export class MemoryClient {
         }));
     }
     async importFiles(files) {
-        return readImport(await this.call("import", {
+        return readImport(await this.write("import", {
             files
         }));
     }
 }
+const newToken = ()=>`${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
 const rec = (v)=>typeof v === "object" && v !== null && !Array.isArray(v) ? v : undefined;
 function must(m) {
     if (!m) throw new Error("后台回的记忆不成形");
