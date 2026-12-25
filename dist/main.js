@@ -20,9 +20,13 @@ const page = (fn, mutating = false)=>async (params, ctx)=>{
         } catch (e) {
             throw forOwner(e);
         }
-        if (mutating) await changed(ctx);
+        if (mutating && wrote(out)) await changed(ctx);
         return out;
     };
+function wrote(out) {
+    const r = rec(out);
+    return !(r?.unchanged === true || r?.conflict === true || r?.changed === 0);
+}
 const noArgs = (what, params)=>{
     if (params != null) throw new InputError(`${what}不接受参数`);
 };

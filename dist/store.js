@@ -25,6 +25,9 @@ export class MemoryStore {
         this.data = data;
         this.limiter = limiter;
     }
+    nowIso() {
+        return nowIso(this.now());
+    }
     get indexed() {
         return this.index !== undefined;
     }
@@ -185,7 +188,7 @@ export class MemoryStore {
         const tags = tagsOf(r.tags) ?? before?.tags ?? [];
         const known = (to)=>{
             const t = this.memories.get(to);
-            return t !== undefined && this.visible(t, o);
+            return t !== undefined && (by.by === "owner" || this.visible(t, o));
         };
         const explicit = linksOf(r.links);
         for (const l of explicit ?? [])if (!known(l.to)) throw new InputError(`links: no memory ${l.to}.`, `要关联的记忆 ${l.to} 不存在`);

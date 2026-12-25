@@ -127,8 +127,10 @@ export interface ListResponse {
 
 export interface VersionSummary {
   rev: number;
+  /** 这一版写下的时间 */
   at: string;
-  by: "owner" | "agent";
+  /** 这一版是谁写的；历史只留 5 版，最早那版接不上的时候后台不给 */
+  by?: "owner" | "agent";
   title: string;
 }
 

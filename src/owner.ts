@@ -1,7 +1,8 @@
 import { autoloadBudget } from "./context.ts";
 import { indexLine, type MemoryStore } from "./store.ts";
-import { LIMITS, type Memory, type Origin, type Scope } from "./types.ts";
+import { LIMITS, type Memory, type Origin, type Scope, type Version } from "./types.ts";
 import {
+  chars,
   InputError,
   kindOf,
   linksOf,
@@ -37,7 +38,8 @@ function scopeOf(raw: unknown, current?: Scope): Scope {
     const name = typeof r.name === "string" ? r.name.slice(0, 200) : undefined;
     return {
       type: "project",
-      project: r.project.slice(0, 128),
+      // 和工具来处（tools.ts 的 originOf）截到同样长：这边截得短，主人挪过去的记忆对话里就读不到
+      project: r.project.slice(0, 200),
       ...(name ? { name } : {}),
     };
   }
@@ -81,22 +83,34 @@ export function list(store: MemoryStore) {
   };
 }
 
+/**
+ * 历史里的一版是谁写的。存的那条 { rev, by, memory } 里 by 是「谁把这一版改掉的」，不是这一版的作者：
+ * 第 1 版的作者是这条记忆的来源；别的版看上一条历史的 by（它把上一版改成了这一版）；接不上的就是不知道。
+ */
+function authorOf(versions: Version[], i: number): "owner" | "agent" | undefined {
+  const v = versions[i];
+  if (!v) return undefined;
+  if (v.rev === 1) return v.memory.source.by;
+  const prev = versions[i - 1];
+  return prev && prev.rev + 1 === v.rev ? prev.by.by : undefined;
+}
+
 /** 详情：全文、关联（带标题）、被谁关联、历史版本 */
 export function detail(store: MemoryStore, id: unknown) {
   const m = mustGet(store, id);
   const titleOf = (to: string) => store.memories.get(to)?.title;
+  const versions = store.versions(m.id);
   return {
     memory: m,
     links: m.links.map((l) => ({ ...l, title: titleOf(l.to) })),
     backlinks: [...store.memories.values()]
       .filter((x) => x.links.some((l) => l.to === m.id))
       .map((x) => ({ id: x.id, title: x.title })),
-    versions: store.versions(m.id).map((v) => ({
-      rev: v.rev,
-      at: v.at,
-      by: v.by.by,
-      title: v.memory.title,
-    })),
+    // 这一版自己的时间和作者：以前给的是「谁、什么时候把它改掉的」，AI 写的那版会被标成「我」
+    versions: versions.map((v, i) => {
+      const by = authorOf(versions, i);
+      return { rev: v.rev, at: v.memory.updatedAt, ...(by ? { by } : {}), title: v.memory.title };
+    }),
   };
 }
 
@@ -112,21 +126,28 @@ export async function create(store: MemoryStore, raw: unknown) {
           ...(scope.name ? { projectName: scope.name } : {}),
         }
       : ALL;
-  const { memory } = await store.save(
+  const { memory, superseded } = await store.save(
     { ...r, scope: scope.type, autoload: undefined },
     o,
     OWNER,
   );
-  return patch(store, { id: memory.id, autoload: r.autoload, share: r.share });
+  const set = await patch(store, { id: memory.id, autoload: r.autoload, share: r.share });
+  return {
+    memory: set.memory,
+    ...("budget" in set && set.budget ? { budget: set.budget } : {}),
+    ...(superseded.length ? { superseded } : {}),
+  };
 }
 
 /**
  * 改：标题、摘要、正文、种类、标签、关联、范围、开场带入、可对外。
- * 主人改动不比 rev（页面上只有一个人在改），但存一版历史。
+ * 页面带上它读到的 rev：对不上（agent 刚改过、别的窗口改过）就不写，回 conflict 和现在的样子，
+ * 让主人决定用自己的还是先看看别处改了什么；不带 rev 的（开关带入、可对外，主人说了「用我的」）照写。
  */
 export async function patch(store: MemoryStore, raw: unknown) {
   const r = rec(raw) ?? {};
   const before = mustGet(store, r.id);
+  if (r.rev !== undefined && r.rev !== before.rev) return { memory: before, conflict: true as const };
   const body = text(r.body, "body", LIMITS.body, false, true) ?? before.body;
   const title = text(r.title, "title", LIMITS.title) ?? before.title;
   const hook = text(r.hook, "hook", LIMITS.hook) ?? before.hook;
@@ -140,34 +161,40 @@ export async function patch(store: MemoryStore, raw: unknown) {
     hook,
     body,
     tags: tagsOf(r.tags) ?? before.tags,
-    links: mergeLinks(linksOf(r.links) ?? before.links, body, before.id),
+    // 指向已经不存在的记忆的（永久删除留下的、正文里 [[id]] 写错的）不留：页面每次整份提交关联，
+    // 为一条悬空的报错会让这条记忆再也存不了
+    links: mergeLinks(linksOf(r.links) ?? before.links, body, before.id).filter((l) => store.memories.has(l.to)),
     scope,
     autoload: typeof r.autoload === "boolean" ? r.autoload : before.autoload,
     // 挪范围时 share 不跟着变（adr-027 §5.4）
     share: r.share === "peer" || r.share === "private" ? r.share : before.share,
     rev: before.rev + 1,
-    updatedAt: new Date().toISOString(),
+    updatedAt: store.nowIso(),
   };
   if (JSON.stringify({ ...next, rev: 0, updatedAt: "" }) === JSON.stringify({ ...before, rev: 0, updatedAt: "" }))
-    return { memory: before };
+    return { memory: before, unchanged: true as const };
   await store.put(next, before, OWNER);
+  // 页面上把关联设成「取代」和 agent 写入时一样：旧的归档（只对这次新加的）。主人能归档任何一条
+  const superseded = await store.supersede(next, before, ALL, OWNER);
   const budget =
     next.autoload && !before.autoload
       ? autoloadBudget(store, next.scope.type === "project" ? next.scope.project : undefined)
       : undefined;
-  return { memory: next, ...(budget ? { budget } : {}) };
+  return { memory: next, ...(budget ? { budget } : {}), ...(superseded.length ? { superseded } : {}) };
 }
 
 export async function setStatus(store: MemoryStore, raw: unknown) {
   const r = rec(raw) ?? {};
   const before = mustGet(store, r.id);
+  // 只认这两个值：以前不是 "active" 的一律当归档，传错一个字就把记忆归档了
+  if (r.status !== "active" && r.status !== "archived") throw new InputError("状态不对");
   const active = r.status === "active";
-  if (before.status === (active ? "active" : "archived")) return { memory: before };
+  if (before.status === r.status) return { memory: before, unchanged: true as const };
   const next: Memory = {
     ...before,
     status: active ? "active" : "archived",
     rev: before.rev + 1,
-    updatedAt: new Date().toISOString(),
+    updatedAt: store.nowIso(),
   };
   if (active) delete next.archivedReason;
   else next.archivedReason = "archived by owner";
@@ -183,19 +210,27 @@ export async function remove(store: MemoryStore, raw: unknown) {
   return { removed: m.id };
 }
 
-/** 回退到某一版：作为新的一版写入 */
+/**
+ * 回退到某一版：作为新的一版写入。只取内容（标题、摘要、正文、种类、标签、关联），
+ * 范围、状态、带入、可对外、用过几次都留现在的——主人想找回一段旧文字，不该连「谁读得到」「归没归档」也变回去。
+ */
 export async function revert(store: MemoryStore, raw: unknown) {
   const r = rec(raw) ?? {};
   const cur = mustGet(store, r.id);
   const v = store.versions(cur.id).find((x) => x.rev === r.rev);
   if (!v) throw new InputError("没有这一版");
+  const old = v.memory;
   const next: Memory = {
-    ...v.memory,
+    ...cur,
+    kind: old.kind,
+    title: old.title,
+    hook: old.hook,
+    body: old.body,
+    tags: old.tags,
+    // 那一版关联的记忆后来可能删了
+    links: old.links.filter((l) => store.memories.has(l.to)),
     rev: cur.rev + 1,
-    updatedAt: new Date().toISOString(),
-    useCount: cur.useCount,
-    autoload: cur.autoload,
-    share: cur.share,
+    updatedAt: store.nowIso(),
   };
   await store.put(next, cur, OWNER);
   return { memory: next };
@@ -207,12 +242,15 @@ export async function renameTag(store: MemoryStore, raw: unknown) {
   const from = normalizeTag(String(r.from ?? ""));
   const to = normalizeTag(String(r.to ?? ""));
   if (!from || !to) throw new InputError("标签不能为空");
+  // 新名字和别处一样有长度上限：超了能存的话，这条记忆在页面上就再也保存不了（保存时带着全部标签）
+  if (chars(to) > LIMITS.tag) throw new InputError(`标签「${to}」超过 ${LIMITS.tag} 个字`);
   rejectSecrets({ tag: String(r.to ?? "") });
+  if (from === to) return { changed: 0 };
   let n = 0;
   for (const m of [...store.memories.values()]) {
     if (!m.tags.includes(from)) continue;
     const tags = [...new Set(m.tags.map((t) => (t === from ? to : t)))];
-    await store.put({ ...m, tags, rev: m.rev + 1, updatedAt: new Date().toISOString() }, m, OWNER);
+    await store.put({ ...m, tags, rev: m.rev + 1, updatedAt: store.nowIso() }, m, OWNER);
     n++;
   }
   return { changed: n };

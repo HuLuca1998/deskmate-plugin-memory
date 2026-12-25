@@ -1,7 +1,7 @@
 import { autoloadBudget } from "./context.js";
 import { indexLine } from "./store.js";
 import { LIMITS } from "./types.js";
-import { InputError, kindOf, linksOf, memoryId, mergeLinks, normalizeTag, rawStrings, rec, rejectSecrets, tagsOf, text } from "./validate.js";
+import { chars, InputError, kindOf, linksOf, memoryId, mergeLinks, normalizeTag, rawStrings, rec, rejectSecrets, tagsOf, text } from "./validate.js";
 const OWNER = {
     by: "owner"
 };
@@ -25,7 +25,7 @@ function scopeOf(raw, current) {
         const name = typeof r.name === "string" ? r.name.slice(0, 200) : undefined;
         return {
             type: "project",
-            project: r.project.slice(0, 128),
+            project: r.project.slice(0, 200),
             ...name ? {
                 name
             } : {}
@@ -76,9 +76,17 @@ export function list(store) {
         limits: LIMITS
     };
 }
+function authorOf(versions, i) {
+    const v = versions[i];
+    if (!v) return undefined;
+    if (v.rev === 1) return v.memory.source.by;
+    const prev = versions[i - 1];
+    return prev && prev.rev + 1 === v.rev ? prev.by.by : undefined;
+}
 export function detail(store, id) {
     const m = mustGet(store, id);
     const titleOf = (to)=>store.memories.get(to)?.title;
+    const versions = store.versions(m.id);
     return {
         memory: m,
         links: m.links.map((l)=>({
@@ -91,12 +99,17 @@ export function detail(store, id) {
                 id: x.id,
                 title: x.title
             })),
-        versions: store.versions(m.id).map((v)=>({
+        versions: versions.map((v, i)=>{
+            const by = authorOf(versions, i);
+            return {
                 rev: v.rev,
-                at: v.at,
-                by: v.by.by,
+                at: v.memory.updatedAt,
+                ...by ? {
+                    by
+                } : {},
                 title: v.memory.title
-            }))
+            };
+        })
     };
 }
 export async function create(store, raw) {
@@ -109,20 +122,33 @@ export async function create(store, raw) {
             projectName: scope.name
         } : {}
     } : ALL;
-    const { memory } = await store.save({
+    const { memory, superseded } = await store.save({
         ...r,
         scope: scope.type,
         autoload: undefined
     }, o, OWNER);
-    return patch(store, {
+    const set = await patch(store, {
         id: memory.id,
         autoload: r.autoload,
         share: r.share
     });
+    return {
+        memory: set.memory,
+        ..."budget" in set && set.budget ? {
+            budget: set.budget
+        } : {},
+        ...superseded.length ? {
+            superseded
+        } : {}
+    };
 }
 export async function patch(store, raw) {
     const r = rec(raw) ?? {};
     const before = mustGet(store, r.id);
+    if (r.rev !== undefined && r.rev !== before.rev) return {
+        memory: before,
+        conflict: true
+    };
     const body = text(r.body, "body", LIMITS.body, false, true) ?? before.body;
     const title = text(r.title, "title", LIMITS.title) ?? before.title;
     const hook = text(r.hook, "hook", LIMITS.hook) ?? before.hook;
@@ -141,12 +167,12 @@ export async function patch(store, raw) {
         hook,
         body,
         tags: tagsOf(r.tags) ?? before.tags,
-        links: mergeLinks(linksOf(r.links) ?? before.links, body, before.id),
+        links: mergeLinks(linksOf(r.links) ?? before.links, body, before.id).filter((l)=>store.memories.has(l.to)),
         scope,
         autoload: typeof r.autoload === "boolean" ? r.autoload : before.autoload,
         share: r.share === "peer" || r.share === "private" ? r.share : before.share,
         rev: before.rev + 1,
-        updatedAt: new Date().toISOString()
+        updatedAt: store.nowIso()
     };
     if (JSON.stringify({
         ...next,
@@ -157,29 +183,36 @@ export async function patch(store, raw) {
         rev: 0,
         updatedAt: ""
     })) return {
-        memory: before
+        memory: before,
+        unchanged: true
     };
     await store.put(next, before, OWNER);
+    const superseded = await store.supersede(next, before, ALL, OWNER);
     const budget = next.autoload && !before.autoload ? autoloadBudget(store, next.scope.type === "project" ? next.scope.project : undefined) : undefined;
     return {
         memory: next,
         ...budget ? {
             budget
+        } : {},
+        ...superseded.length ? {
+            superseded
         } : {}
     };
 }
 export async function setStatus(store, raw) {
     const r = rec(raw) ?? {};
     const before = mustGet(store, r.id);
+    if (r.status !== "active" && r.status !== "archived") throw new InputError("状态不对");
     const active = r.status === "active";
-    if (before.status === (active ? "active" : "archived")) return {
-        memory: before
+    if (before.status === r.status) return {
+        memory: before,
+        unchanged: true
     };
     const next = {
         ...before,
         status: active ? "active" : "archived",
         rev: before.rev + 1,
-        updatedAt: new Date().toISOString()
+        updatedAt: store.nowIso()
     };
     if (active) delete next.archivedReason;
     else next.archivedReason = "archived by owner";
@@ -201,13 +234,17 @@ export async function revert(store, raw) {
     const cur = mustGet(store, r.id);
     const v = store.versions(cur.id).find((x)=>x.rev === r.rev);
     if (!v) throw new InputError("没有这一版");
+    const old = v.memory;
     const next = {
-        ...v.memory,
+        ...cur,
+        kind: old.kind,
+        title: old.title,
+        hook: old.hook,
+        body: old.body,
+        tags: old.tags,
+        links: old.links.filter((l)=>store.memories.has(l.to)),
         rev: cur.rev + 1,
-        updatedAt: new Date().toISOString(),
-        useCount: cur.useCount,
-        autoload: cur.autoload,
-        share: cur.share
+        updatedAt: store.nowIso()
     };
     await store.put(next, cur, OWNER);
     return {
@@ -219,9 +256,13 @@ export async function renameTag(store, raw) {
     const from = normalizeTag(String(r.from ?? ""));
     const to = normalizeTag(String(r.to ?? ""));
     if (!from || !to) throw new InputError("标签不能为空");
+    if (chars(to) > LIMITS.tag) throw new InputError(`标签「${to}」超过 ${LIMITS.tag} 个字`);
     rejectSecrets({
         tag: String(r.to ?? "")
     });
+    if (from === to) return {
+        changed: 0
+    };
     let n = 0;
     for (const m of [
         ...store.memories.values()
@@ -234,7 +275,7 @@ export async function renameTag(store, raw) {
             ...m,
             tags,
             rev: m.rev + 1,
-            updatedAt: new Date().toISOString()
+            updatedAt: store.nowIso()
         }, m, OWNER);
         n++;
     }

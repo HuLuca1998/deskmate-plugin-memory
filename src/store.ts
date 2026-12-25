@@ -89,6 +89,11 @@ export class MemoryStore {
     this.limiter = limiter;
   }
 
+  /** 现在的时间（主人那几个操作也用这个钟，测试里好控制） */
+  nowIso(): string {
+    return nowIso(this.now());
+  }
+
   /** 索引建好了没有（测试看） */
   get indexed(): boolean {
     return this.index !== undefined;
@@ -307,9 +312,10 @@ export class MemoryStore {
     // 正文排在摘要前面查：摘要没给时取的是正文第一行，先报「摘要」主人会找不到是哪儿
     rejectSecrets({ title, body, hook, tags: rawStrings(r.tags) });
     const tags = tagsOf(r.tags) ?? before?.tags ?? [];
+    // 主人看得见全部：在页面上新建非项目记忆时关联一条项目记忆（下拉框里列的就是所有项目的），不该报「没有这条」
     const known = (to: string) => {
       const t = this.memories.get(to);
-      return t !== undefined && this.visible(t, o);
+      return t !== undefined && (by.by === "owner" || this.visible(t, o));
     };
     const explicit = linksOf(r.links);
     for (const l of explicit ?? [])

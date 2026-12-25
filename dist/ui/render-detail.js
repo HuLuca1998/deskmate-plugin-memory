@@ -86,7 +86,7 @@ function renderBacklinksAndHistory(backlinks, versions, limits) {
                     <span class="ver-rev num">v${v.rev}</span>
                     <span class="ver-title" title="${esc(v.title)}">${esc(v.title)}</span>
                   </div>
-                  <span class="ver-meta">${v.by === "owner" ? "我" : "AI"} · <span class="num">${esc(formatAbsoluteTime(v.at))}</span></span>
+                  <span class="ver-meta" title="这一版是谁、什么时候写的">${v.by === "owner" ? "我 · " : v.by === "agent" ? "AI · " : ""}<span class="num">${esc(formatAbsoluteTime(v.at))}</span></span>
                   <button type="button" class="icon-btn xs" data-revert-rev="${v.rev}" title="回退到 v${v.rev}" aria-label="回退到版本 ${v.rev}">${ICONS.revert}</button>
                 </div>`).join("")}
             </div>` : `<div class="muted-note">这条记忆还没有更早的历史版本。</div>`}

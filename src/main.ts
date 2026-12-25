@@ -53,9 +53,15 @@ const page =
     } catch (e) {
       throw forOwner(e);
     }
-    if (mutating) await changed(ctx);
+    if (mutating && wrote(out)) await changed(ctx);
     return out;
   };
+
+/** 这条命令真写了东西没有：内容没变、版本对不上没写、标签改名一条没改的，不推 changed */
+function wrote(out: unknown): boolean {
+  const r = rec(out);
+  return !(r?.unchanged === true || r?.conflict === true || r?.changed === 0);
+}
 
 const noArgs = (what: string, params: unknown) => {
   if (params != null) throw new InputError(`${what}不接受参数`);
