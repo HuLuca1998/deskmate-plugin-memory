@@ -2,7 +2,7 @@ import { memoryLimiter } from "./limit.js";
 import { SearchIndex, recencyBoost } from "./search.js";
 import { readHistory, readMemory, readReceipt } from "./read.js";
 import { LIMITS } from "./types.js";
-import { InputError, kindOf, linksOf, memoryId, mergeLinks, rec, rejectSecrets, tagsOf, text } from "./validate.js";
+import { InputError, kindOf, linksOf, memoryId, mergeLinks, rawStrings, rec, rejectSecrets, tagsOf, text } from "./validate.js";
 const RECEIPTS_KEPT = 200;
 const HARD_CAP_FACTOR = 2;
 const nowIso = (now)=>new Date(now).toISOString();
@@ -171,11 +171,11 @@ export class MemoryStore {
         if (before && r.rev !== before.rev) throw new InputError(`rev mismatch: the memory is at rev ${before.rev}. Read it again with memory_get, then retry.`);
         const kind = kindOf(r.kind) ?? before?.kind ?? "project";
         const title = text(r.title, "title", LIMITS.title, !before) ?? before?.title ?? "";
-        const body = text(r.body, "body", LIMITS.body, !before) ?? before?.body ?? "";
+        const body = text(r.body, "body", LIMITS.body, !before, true) ?? before?.body ?? "";
         if (!title) throw new InputError("title must not be empty.");
         if (!body) throw new InputError("body must not be empty.");
         const hook = text(r.hook, "hook", LIMITS.hook) ?? before?.hook ?? firstLine(body, LIMITS.hook);
-        rejectSecrets(title, hook, body);
+        rejectSecrets(title, hook, body, ...rawStrings(r.tags));
         const tags = tagsOf(r.tags) ?? before?.tags ?? [];
         const known = (to)=>{
             const t = this.memories.get(to);
@@ -269,6 +269,7 @@ export class MemoryStore {
         const reason = text(r.reason, "reason", LIMITS.reason, true) ?? "";
         if (by.by === "agent" && before.source.by === "owner") throw new InputError("This memory was written by the owner; agents cannot archive it. Suggest it to the owner instead.");
         if (before.status === "archived") throw new InputError(`${before.id} is already archived.`);
+        rejectSecrets(reason);
         await this.rateLimit(o, by);
         const memory = {
             ...before,
@@ -502,7 +503,7 @@ function supersededIds(m) {
 function firstLine(body, max) {
     const line = body.split("\n").find((l)=>l.trim()) ?? "";
     const cs = [
-        ...line.replace(/^#+\s*/, "").trim()
+        ...line.replace(/\t/g, " ").replace(/^#+\s*/, "").trim()
     ];
     return cs.length > max ? `${cs.slice(0, max - 1).join("")}…` : cs.join("");
 }

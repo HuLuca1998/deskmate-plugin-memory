@@ -70,7 +70,7 @@ export function parseFile(content) {
     };
 }
 const clip = (s, n)=>[
-        ...s
+        ...s.replace(/[\p{Cc}\u2028\u2029]+/gu, " ").trim()
     ].slice(0, n).join("");
 export async function importFiles(store, files) {
     if (!Array.isArray(files) || files.length > 2000) throw new InputError("文件不对");

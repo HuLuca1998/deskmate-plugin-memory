@@ -83,7 +83,8 @@ export function parseFile(content: string): { fields: Record<string, string | st
   return { fields, body: (m[2] ?? "").trim() };
 }
 
-const clip = (s: string, n: number) => [...s].slice(0, n).join("");
+/** 截到 n 个字；文件里的标题、摘要是单行的，混进来的换行和控制字符先压成空格（存的时候带着这些会被拒） */
+const clip = (s: string, n: number) => [...s.replace(/[\p{Cc}\u2028\u2029]+/gu, " ").trim()].slice(0, n).join("");
 
 /**
  * 导入：每个文件新建一条主人写的记忆（新的 id）；批内的关联按旧 id 换成新的，批外的丢掉。

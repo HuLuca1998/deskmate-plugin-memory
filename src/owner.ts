@@ -8,6 +8,7 @@ import {
   memoryId,
   mergeLinks,
   normalizeTag,
+  rawStrings,
   rec,
   rejectSecrets,
   tagsOf,
@@ -126,11 +127,11 @@ export async function create(store: MemoryStore, raw: unknown) {
 export async function patch(store: MemoryStore, raw: unknown) {
   const r = rec(raw) ?? {};
   const before = mustGet(store, r.id);
-  const body = text(r.body, "正文", LIMITS.body) ?? before.body;
+  const body = text(r.body, "正文", LIMITS.body, false, true) ?? before.body;
   const title = text(r.title, "标题", LIMITS.title) ?? before.title;
   const hook = text(r.hook, "摘要", LIMITS.hook) ?? before.hook;
   if (!title) throw new InputError("标题不能为空");
-  rejectSecrets(title, hook, body);
+  rejectSecrets(title, hook, body, ...rawStrings(r.tags));
   const scope = r.scope === undefined ? before.scope : scopeOf(r.scope, before.scope);
   const next: Memory = {
     ...before,
@@ -206,6 +207,7 @@ export async function renameTag(store: MemoryStore, raw: unknown) {
   const from = normalizeTag(String(r.from ?? ""));
   const to = normalizeTag(String(r.to ?? ""));
   if (!from || !to) throw new InputError("标签不能为空");
+  rejectSecrets(String(r.to ?? ""));
   let n = 0;
   for (const m of [...store.memories.values()]) {
     if (!m.tags.includes(from)) continue;

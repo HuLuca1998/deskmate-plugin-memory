@@ -19,6 +19,7 @@ import {
   linksOf,
   memoryId,
   mergeLinks,
+  rawStrings,
   rec,
   rejectSecrets,
   tagsOf,
@@ -290,7 +291,7 @@ export class MemoryStore {
       );
     const kind = kindOf(r.kind) ?? before?.kind ?? "project";
     const title = text(r.title, "title", LIMITS.title, !before) ?? before?.title ?? "";
-    const body = text(r.body, "body", LIMITS.body, !before) ?? before?.body ?? "";
+    const body = text(r.body, "body", LIMITS.body, !before, true) ?? before?.body ?? "";
     // 更新时给了空白的标题、正文不能把原来的清空（"" ?? x 取的是 ""）
     if (!title) throw new InputError("title must not be empty.");
     if (!body) throw new InputError("body must not be empty.");
@@ -298,7 +299,8 @@ export class MemoryStore {
       text(r.hook, "hook", LIMITS.hook) ??
       before?.hook ??
       firstLine(body, LIMITS.hook);
-    rejectSecrets(title, hook, body);
+    // 标签的原文也查：存的时候会转小写，AWS 的访问密钥 ID 正好 20 位，转回大写就是原样
+    rejectSecrets(title, hook, body, ...rawStrings(r.tags));
     const tags = tagsOf(r.tags) ?? before?.tags ?? [];
     const known = (to: string) => {
       const t = this.memories.get(to);
@@ -396,6 +398,8 @@ export class MemoryStore {
       );
     if (before.status === "archived")
       throw new InputError(`${before.id} is already archived.`);
+    // 归档原因原样存、原样显示给主人，同样不能带密钥
+    rejectSecrets(reason);
     await this.rateLimit(o, by);
     const memory: Memory = {
       ...before,
@@ -644,6 +648,6 @@ function supersededIds(m: Memory | undefined): Set<string> {
 
 function firstLine(body: string, max: number): string {
   const line = body.split("\n").find((l) => l.trim()) ?? "";
-  const cs = [...line.replace(/^#+\s*/, "").trim()];
+  const cs = [...line.replace(/\t/g, " ").replace(/^#+\s*/, "").trim()];
   return cs.length > max ? `${cs.slice(0, max - 1).join("")}…` : cs.join("");
 }

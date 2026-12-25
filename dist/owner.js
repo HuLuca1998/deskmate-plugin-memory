@@ -1,7 +1,7 @@
 import { autoloadBudget } from "./context.js";
 import { indexLine } from "./store.js";
 import { LIMITS } from "./types.js";
-import { InputError, kindOf, linksOf, memoryId, mergeLinks, normalizeTag, rec, rejectSecrets, tagsOf, text } from "./validate.js";
+import { InputError, kindOf, linksOf, memoryId, mergeLinks, normalizeTag, rawStrings, rec, rejectSecrets, tagsOf, text } from "./validate.js";
 const OWNER = {
     by: "owner"
 };
@@ -123,11 +123,11 @@ export async function create(store, raw) {
 export async function patch(store, raw) {
     const r = rec(raw) ?? {};
     const before = mustGet(store, r.id);
-    const body = text(r.body, "正文", LIMITS.body) ?? before.body;
+    const body = text(r.body, "正文", LIMITS.body, false, true) ?? before.body;
     const title = text(r.title, "标题", LIMITS.title) ?? before.title;
     const hook = text(r.hook, "摘要", LIMITS.hook) ?? before.hook;
     if (!title) throw new InputError("标题不能为空");
-    rejectSecrets(title, hook, body);
+    rejectSecrets(title, hook, body, ...rawStrings(r.tags));
     const scope = r.scope === undefined ? before.scope : scopeOf(r.scope, before.scope);
     const next = {
         ...before,
@@ -214,6 +214,7 @@ export async function renameTag(store, raw) {
     const from = normalizeTag(String(r.from ?? ""));
     const to = normalizeTag(String(r.to ?? ""));
     if (!from || !to) throw new InputError("标签不能为空");
+    rejectSecrets(String(r.to ?? ""));
     let n = 0;
     for (const m of [
         ...store.memories.values()

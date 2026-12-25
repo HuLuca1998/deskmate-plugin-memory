@@ -8,14 +8,17 @@ export const rec = (v)=>typeof v === "object" && v !== null && !Array.isArray(v)
 export const chars = (s)=>[
         ...s
     ].length;
-export function text(v, field, max, required = false) {
+const LINE_BREAKING = /[\p{Cc}\u2028\u2029]/u;
+const STRAY_CONTROL = /[^\P{Cc}\n\t]/gu;
+export function text(v, field, max, required = false, multiline = false) {
     if (v === undefined || v === null) {
         if (required) fail(`${field} is required.`);
         return undefined;
     }
     if (typeof v !== "string") return fail(`${field} must be a string.`);
-    const s = v.trim();
+    const s = multiline ? v.replace(/\r\n?/g, "\n").replace(STRAY_CONTROL, "").trim() : v.trim();
     if (required && !s) fail(`${field} must not be empty.`);
+    if (!multiline && LINE_BREAKING.test(s)) fail(`${field} must be a single line: no line breaks, tabs or control characters.`);
     const n = chars(s);
     if (n > max) fail(`${field} is ${n} characters; the limit is ${max}. Shorten it.`);
     return s;
@@ -79,19 +82,30 @@ export function mergeLinks(links, body, self) {
 }
 const SECRET_PATTERNS = [
     /\bsk-[A-Za-z0-9_-]{16,}/,
+    /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}/,
     /\bgh[pousr]_[A-Za-z0-9]{20,}/,
     /\bgithub_pat_[A-Za-z0-9_]{20,}/,
-    /\bAKIA[0-9A-Z]{16}\b/,
+    /\bglpat-[A-Za-z0-9_-]{20,}/,
+    /\bnpm_[A-Za-z0-9]{30,}/,
+    /\bhf_[A-Za-z0-9]{30,}/,
+    /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/,
     /\bxox[abprs]-[A-Za-z0-9-]{10,}/,
+    /\bxapp-[A-Za-z0-9-]{10,}/,
     /\bAIza[0-9A-Za-z_-]{30,}/,
-    /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
-    /(?:(?<![A-Za-z])(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|token)|密码|口令|密钥|令牌)\s*[:=：]\s*\S{6,}/i,
+    /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/,
+    /[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:[^\s@/]{4,}@/i,
+    /(?:(?<![A-Za-z])(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|token)|密码|口令|密钥|令牌)["']?\s*[:=：＝]\s*\S{6,}/i,
+    /(?:密码|口令|密钥|令牌)\s*[是为]\s*[!-~]{6,}/,
+    /(?<![A-Za-z])(?:password|passwd|pwd)\s+(?:is\s+)?(?=\S*\d)\S{6,}/i,
     /(?:(?<![A-Za-z])(?:key|token|secret)(?![A-Za-z])|密钥|令牌)[^\n]{0,20}\b(?:[0-9a-f]{32,}|[A-Za-z0-9+/]{40,}={0,2})\b/i,
     /\bBearer\s+[A-Za-z0-9._~+/-]{20,}/,
     /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,}/
 ];
 export function looksSecret(s) {
     return SECRET_PATTERNS.some((r)=>r.test(s));
+}
+export function rawStrings(v) {
+    return Array.isArray(v) ? v.filter((x)=>typeof x === "string") : [];
 }
 export function rejectSecrets(...fields) {
     if (fields.some((f)=>f && looksSecret(f))) fail("This looks like it contains a secret (key, token or password). Memories must not hold secrets; ask the owner to keep it in a password manager.");
