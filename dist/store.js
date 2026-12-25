@@ -66,10 +66,10 @@ export class MemoryStore {
         return m;
     }
     rank(query, limit = 500) {
-        const q = query.trim();
+        const index = this.searchIndex();
+        const q = index.prepare(query);
         if (!q) return [];
         const now = this.now();
-        const index = this.searchIndex();
         const out = [];
         for (const m of this.memories.values()){
             const s = index.score(m.id, q);
@@ -82,8 +82,9 @@ export class MemoryStore {
     }
     search(input, o) {
         const now = this.now();
-        const q = input.query?.trim() ?? "";
-        const index = q ? this.searchIndex() : undefined;
+        const text = input.query?.trim() ?? "";
+        const index = text ? this.searchIndex() : undefined;
+        const q = index?.prepare(text);
         const hits = [];
         const facets = new Map();
         for (const m of this.memories.values()){
@@ -93,8 +94,8 @@ export class MemoryStore {
             const sc = input.scope ?? "both";
             if (sc !== "both" && m.scope.type !== sc) continue;
             if (input.tags?.length && !input.tags.every((t)=>m.tags.includes(t))) continue;
-            let score = index ? index.score(m.id, q) : 1;
-            if (q && score === 0) continue;
+            let score = index ? q ? index.score(m.id, q) : 0 : 1;
+            if (index && score === 0) continue;
             if (m.scope.type === "project") score *= 1.5;
             score *= recencyBoost(m, now);
             hits.push({

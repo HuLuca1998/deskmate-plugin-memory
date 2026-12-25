@@ -151,10 +151,11 @@ export class MemoryStore {
    * 只回 id 和得分，项目、标签、种类、状态这些筛选由页面在列表上做，和左栏的筛选一致。
    */
   rank(query: string, limit = 500): { id: string; score: number }[] {
-    const q = query.trim();
+    const index = this.searchIndex();
+    // 查询词进循环前切一次
+    const q = index.prepare(query);
     if (!q) return [];
     const now = this.now();
-    const index = this.searchIndex();
     const out: { id: string; score: number }[] = [];
     for (const m of this.memories.values()) {
       const s = index.score(m.id, q);
@@ -175,8 +176,10 @@ export class MemoryStore {
     o: Origin,
   ) {
     const now = this.now();
-    const q = input.query?.trim() ?? "";
-    const index = q ? this.searchIndex() : undefined;
+    const text = input.query?.trim() ?? "";
+    const index = text ? this.searchIndex() : undefined;
+    // 有查询词但切不出词（只有标点、emoji）：和以前一样一条都不中
+    const q = index?.prepare(text);
     const hits: { m: Memory; score: number }[] = [];
     const facets = new Map<string, number>();
     for (const m of this.memories.values()) {
@@ -187,8 +190,8 @@ export class MemoryStore {
       if (sc !== "both" && m.scope.type !== sc) continue;
       if (input.tags?.length && !input.tags.every((t) => m.tags.includes(t)))
         continue;
-      let score = index ? index.score(m.id, q) : 1;
-      if (q && score === 0) continue;
+      let score = index ? (q ? index.score(m.id, q) : 0) : 1;
+      if (index && score === 0) continue;
       if (m.scope.type === "project") score *= 1.5;
       score *= recencyBoost(m, now);
       hits.push({ m, score });
