@@ -7,6 +7,7 @@ import {
   type Backlink,
   type BudgetInfo,
   type FilterState,
+  type HostProject,
   type Kind,
   type Limits,
   type LinkRel,
@@ -47,6 +48,8 @@ export type ModalState =
 export interface AppState {
   items: MemoryListItem[];
   projects: ProjectSummary[];
+  /** 宿主里现有的项目（选范围时用） */
+  hostProjects: HostProject[];
   tagMap: Record<string, number>;
   limits: Limits;
   filter: FilterState;
@@ -84,6 +87,7 @@ export function createInitialState(): AppState {
   return {
     items: [],
     projects: [],
+    hostProjects: [],
     tagMap: {},
     limits: DEFAULT_LIMITS,
     filter: defaultFilter(),

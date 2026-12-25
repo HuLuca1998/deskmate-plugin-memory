@@ -171,6 +171,7 @@ function renderDetail() {
         versions: state.versions,
         allItems: state.items,
         projects: state.projects,
+        hostProjects: state.hostProjects,
         allTags: Object.keys(state.tagMap),
         limits: state.limits,
         previewMode: state.previewMode,

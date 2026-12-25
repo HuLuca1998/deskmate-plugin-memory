@@ -185,6 +185,51 @@ export function formatBudgetNotice(
   };
 }
 
+export interface ScopeOption {
+  id: string;
+  name?: string;
+  label: string;
+}
+
+/**
+ * 「范围」下拉里能选的项目：已经有记忆的在前，宿主里现有、还没有记忆的跟在后面（以前这些只能点「自定义项目」
+ * 手填项目号，而主人没有地方能看到项目号）；草稿当前指着的项目不在这两份里（项目已从宿主移除）也留着。
+ */
+export function scopeOptions(
+  withMemories: { id: string; name?: string }[],
+  host: { id: string; name?: string }[],
+  current?: { id: string; name?: string },
+): ScopeOption[] {
+  const out: ScopeOption[] = [];
+  const add = (p: { id: string; name?: string } | undefined, fallbackName?: string) => {
+    if (!p || !p.id || out.some((x) => x.id === p.id)) return;
+    const name = p.name ?? fallbackName;
+    out.push({ id: p.id, ...(name ? { name } : {}), label: projectDisplayName(p.id, name) });
+  };
+  const hostName = (id: string) => host.find((h) => h.id === id)?.name;
+  add(current, current ? hostName(current.id) : undefined);
+  for (const p of withMemories) add(p, hostName(p.id));
+  for (const p of host) add(p);
+  return out;
+}
+
+/**
+ * 归档原因给主人看的说法。存的是几种固定的英文写法（撤回、被取代、主人归档、导入），别的是 agent 归档时自己写的原话。
+ * 被取代的带上取代它的那条的 id，页面做成能点的。
+ */
+export function archivedReasonLabel(
+  reason: string | undefined,
+  titleOf: (id: string) => string | undefined,
+): { text: string; jumpId?: string; jumpTitle?: string } | null {
+  if (!reason) return null;
+  const by = /^superseded by (m-[0-9a-z]{6})$/.exec(reason);
+  if (by?.[1]) return { text: "已被另一条取代", jumpId: by[1], jumpTitle: titleOf(by[1]) ?? by[1] };
+  if (reason === "undone by owner") return { text: "你撤回了这次写入" };
+  if (reason === "archived by owner") return { text: "你归档的" };
+  if (reason === "archived on import") return { text: "导入时就是已归档的" };
+  return { text: `原因：${reason}` };
+}
+
 /** 一次最多选多少个文件、一个文件最大多少字节（和后台 io.ts 的上限对着：2000 个；合集可以很大，单个封顶 32 MB） */
 export const IMPORT_MAX_FILES = 2000;
 export const IMPORT_MAX_BYTES = 32 * 1024 * 1024;

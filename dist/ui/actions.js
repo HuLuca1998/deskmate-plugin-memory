@@ -111,6 +111,7 @@ export function createActions(deps) {
             if (seq !== listSeq) return;
             state.items = res.items;
             state.projects = deriveProjects(res.items, res.projects);
+            state.hostProjects = res.hostProjects;
             state.tagMap = res.tags;
             state.limits = res.limits;
             state.listLoading = false;

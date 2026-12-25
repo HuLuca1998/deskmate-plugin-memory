@@ -348,7 +348,7 @@ export function bindAppEvents(deps) {
                 };
             } else if (v.startsWith("project:")) {
                 const pid = v.slice(8);
-                const proj = state.projects.find((p)=>p.id === pid);
+                const proj = state.projects.find((p)=>p.id === pid && p.name) ?? state.hostProjects.find((p)=>p.id === pid);
                 state.draft.customScope = false;
                 state.draft.scope = {
                     type: "project",

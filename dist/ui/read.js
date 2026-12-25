@@ -94,7 +94,13 @@ export function readList(v) {
         items: r.items.flatMap((x)=>readListItem(x) ?? []),
         projects: readProjects(r.projects),
         tags,
-        limits: readLimits(r.limits)
+        limits: readLimits(r.limits),
+        hostProjects: readProjects(r.hostProjects).map((p)=>({
+                id: p.id,
+                ...p.name ? {
+                    name: p.name
+                } : {}
+            }))
     };
 }
 function readScope(v) {

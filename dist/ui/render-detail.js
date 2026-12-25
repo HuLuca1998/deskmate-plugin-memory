@@ -1,5 +1,5 @@
 import { ICONS } from "./icons.js";
-import { charCount, esc, formatAbsoluteTime, formatBudgetNotice, KIND_LABELS, projectDisplayName, renderMarkdownPreview } from "./logic.js";
+import { archivedReasonLabel, charCount, esc, formatAbsoluteTime, formatBudgetNotice, KIND_LABELS, renderMarkdownPreview, scopeOptions } from "./logic.js";
 import { KINDS } from "./types.js";
 function counterClass(len, max) {
     if (len > max) return "char-counter num over";
@@ -144,21 +144,14 @@ export function renderDetailPane(state) {
     const canSave = !state.saving && (isCreate || draft.dirty);
     const sourceText = isCreate ? "新建 · 我写的" : record?.source.by === "agent" ? `AI 写的${record.source.agent ? ` · ${record.source.agent}` : ""}` : "我写的";
     const scopeValue = draft.customScope ? "__custom__" : draft.scope.type === "project" ? `project:${draft.scope.project}` : "general";
-    const scopeProjects = [
-        ...projects
-    ];
-    if (draft.scope.type === "project") {
-        const { project, name } = draft.scope;
-        if (!scopeProjects.some((p)=>p.id === project)) {
-            scopeProjects.unshift({
-                id: project,
-                ...name ? {
-                    name
-                } : {},
-                count: 0
-            });
-        }
-    }
+    const scopeProjects = scopeOptions(projects, state.hostProjects, draft.scope.type === "project" ? {
+        id: draft.scope.project,
+        ...draft.scope.name ? {
+            name: draft.scope.name
+        } : {}
+    } : undefined);
+    const allowCustom = state.hostProjects.length === 0 || draft.customScope;
+    const archived = isArchived ? archivedReasonLabel(record?.archivedReason, (id)=>allItems.find((x)=>x.id === id)?.title) : null;
     const titleById = (id)=>allItems.find((x)=>x.id === id)?.title ?? draft.links.find((l)=>l.to === id)?.title;
     return `
     <div class="detail-topbar">
@@ -196,7 +189,7 @@ export function renderDetailPane(state) {
               </span>
             </div>` : ""}
       ${isArchived ? `<div class="inline-banner warn" role="status">
-              <span class="banner-text">${ICONS.archive}<span>已归档，agent 搜不到这条${record?.archivedReason ? `（${esc(record.archivedReason)}）` : ""}。</span></span>
+              <span class="banner-text">${ICONS.archive}<span>已归档，agent 搜不到这条${archived ? `（${esc(archived.text)}${archived.jumpId ? `：<button type="button" class="wiki-link" data-jump-id="${esc(archived.jumpId)}" title="打开取代它的那条">${esc(archived.jumpTitle ?? archived.jumpId)}</button>` : ""}）` : ""}。</span></span>
               <button type="button" class="icon-btn xs" id="restore-inline-btn" title="恢复为活跃" aria-label="恢复为活跃">${ICONS.archiveRestore}</button>
             </div>` : ""}
 
@@ -236,8 +229,8 @@ export function renderDetailPane(state) {
             <label class="field-label" for="select-scope">范围</label>
             <select id="select-scope" class="select-input">
               <option value="general" ${scopeValue === "general" ? "selected" : ""}>非项目（任意对话可读）</option>
-              ${scopeProjects.map((p)=>`<option value="project:${esc(p.id)}" ${scopeValue === `project:${p.id}` ? "selected" : ""}>项目：${esc(projectDisplayName(p.id, p.name))}</option>`).join("")}
-              <option value="__custom__" ${scopeValue === "__custom__" ? "selected" : ""}>自定义项目…</option>
+              ${scopeProjects.map((p)=>`<option value="project:${esc(p.id)}" ${scopeValue === `project:${p.id}` ? "selected" : ""}>项目：${esc(p.label)}</option>`).join("")}
+              ${allowCustom ? `<option value="__custom__" ${scopeValue === "__custom__" ? "selected" : ""}>自定义项目…</option>` : ""}
             </select>
             ${draft.customScope ? `<div class="scope-custom-row">
                     <input id="input-scope-id" class="text-input mono" type="text" value="${esc(draft.customProjectId)}" placeholder="项目 ID（如 p_app）" />

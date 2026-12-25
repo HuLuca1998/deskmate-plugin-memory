@@ -46,6 +46,30 @@ function wrote(out) {
     const r = rec(out);
     return !(r?.unchanged === true || r?.conflict === true || r?.changed === 0 || r?.imported === 0);
 }
+async function hostProjects(ctx) {
+    const list = ctx.projects?.list;
+    if (typeof list !== "function") return [];
+    try {
+        const got = await list();
+        if (!Array.isArray(got)) return [];
+        const out = [];
+        for (const x of got.slice(0, 500)){
+            const r = rec(x);
+            const id = typeof r?.id === "string" ? r.id : "";
+            if (!id || id.length > 200 || out.some((p)=>p.id === id)) continue;
+            const name = typeof r?.name === "string" ? r.name.slice(0, 200) : "";
+            out.push({
+                id,
+                ...name ? {
+                    name
+                } : {}
+            });
+        }
+        return out;
+    } catch  {
+        return [];
+    }
+}
 const noArgs = (what, params)=>{
     if (params != null) throw new InputError(`${what}不接受参数`);
 };
@@ -91,10 +115,16 @@ export const commands = {
             items: got.items
         } : null;
     },
-    "memory.list": page((store, a)=>{
-        noArgs("列表", a);
-        return owner.list(store);
-    }),
+    "memory.list": async (params, ctx)=>{
+        const out = await page((store, a)=>{
+            noArgs("列表", a);
+            return owner.list(store);
+        })(params, ctx);
+        return {
+            ...rec(out) ?? {},
+            hostProjects: await hostProjects(ctx)
+        };
+    },
     "memory.detail": page((store, a)=>owner.detail(store, rec(a)?.id)),
     "memory.create": page(owner.create, true),
     "memory.patch": page(owner.patch, true),

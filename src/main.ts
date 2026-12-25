@@ -83,6 +83,30 @@ function wrote(out: unknown): boolean {
   return !(r?.unchanged === true || r?.conflict === true || r?.changed === 0 || r?.imported === 0);
 }
 
+/**
+ * 宿主里现有的项目：id 和名字（ctx.projects.list()，路径用不着）。宿主回来的当 unknown 逐项查；
+ * 老一点的宿主没有这个能力、调用出错，都当成没有——页面退回原来的做法。
+ */
+async function hostProjects(ctx: Ctx): Promise<{ id: string; name?: string }[]> {
+  const list = (ctx as { projects?: { list?: unknown } }).projects?.list;
+  if (typeof list !== "function") return [];
+  try {
+    const got: unknown = await (list as () => Promise<unknown>)();
+    if (!Array.isArray(got)) return [];
+    const out: { id: string; name?: string }[] = [];
+    for (const x of got.slice(0, 500)) {
+      const r = rec(x);
+      const id = typeof r?.id === "string" ? r.id : "";
+      if (!id || id.length > 200 || out.some((p) => p.id === id)) continue;
+      const name = typeof r?.name === "string" ? r.name.slice(0, 200) : "";
+      out.push({ id, ...(name ? { name } : {}) });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 const noArgs = (what: string, params: unknown) => {
   if (params != null) throw new InputError(`${what}不接受参数`);
 };
@@ -124,10 +148,14 @@ export const commands: Record<string, Command> = {
     return got ? { text: got.text, items: got.items } : null;
   },
 
-  "memory.list": page((store, a) => {
-    noArgs("列表", a);
-    return owner.list(store);
-  }),
+  // 列表另带上宿主里现有的项目（hostProjects）：页面选范围时用，还没有记忆的项目也能直接选，不用主人手填项目号
+  "memory.list": async (params, ctx) => {
+    const out = await page((store, a) => {
+      noArgs("列表", a);
+      return owner.list(store);
+    })(params, ctx);
+    return { ...(rec(out) ?? {}), hostProjects: await hostProjects(ctx) };
+  },
   "memory.detail": page((store, a) => owner.detail(store, rec(a)?.id)),
   "memory.create": page(owner.create, true),
   "memory.patch": page(owner.patch, true),

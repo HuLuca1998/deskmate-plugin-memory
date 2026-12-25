@@ -109,6 +109,7 @@ export function readList(v: unknown): ListResponse {
     projects: readProjects(r.projects),
     tags,
     limits: readLimits(r.limits),
+    hostProjects: readProjects(r.hostProjects).map((p) => ({ id: p.id, ...(p.name ? { name: p.name } : {}) })),
   };
 }
 

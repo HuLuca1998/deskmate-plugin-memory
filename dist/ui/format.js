@@ -143,6 +143,46 @@ export function formatBudgetNotice(budget, memoryChars = 0) {
         text: `已开启开场带入 · 当前预算 ${budget.used} / ${budget.limit} 字（还剩 ${remaining} 字）`
     };
 }
+export function scopeOptions(withMemories, host, current) {
+    const out = [];
+    const add = (p, fallbackName)=>{
+        if (!p || !p.id || out.some((x)=>x.id === p.id)) return;
+        const name = p.name ?? fallbackName;
+        out.push({
+            id: p.id,
+            ...name ? {
+                name
+            } : {},
+            label: projectDisplayName(p.id, name)
+        });
+    };
+    const hostName = (id)=>host.find((h)=>h.id === id)?.name;
+    add(current, current ? hostName(current.id) : undefined);
+    for (const p of withMemories)add(p, hostName(p.id));
+    for (const p of host)add(p);
+    return out;
+}
+export function archivedReasonLabel(reason, titleOf) {
+    if (!reason) return null;
+    const by = /^superseded by (m-[0-9a-z]{6})$/.exec(reason);
+    if (by?.[1]) return {
+        text: "已被另一条取代",
+        jumpId: by[1],
+        jumpTitle: titleOf(by[1]) ?? by[1]
+    };
+    if (reason === "undone by owner") return {
+        text: "你撤回了这次写入"
+    };
+    if (reason === "archived by owner") return {
+        text: "你归档的"
+    };
+    if (reason === "archived on import") return {
+        text: "导入时就是已归档的"
+    };
+    return {
+        text: `原因：${reason}`
+    };
+}
 export const IMPORT_MAX_FILES = 2000;
 export const IMPORT_MAX_BYTES = 32 * 1024 * 1024;
 export function importRefusal(files) {

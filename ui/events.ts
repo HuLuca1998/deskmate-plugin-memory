@@ -396,7 +396,8 @@ export function bindAppEvents(deps: EventDeps): void {
         state.draft.scope = { type: "general" };
       } else if (v.startsWith("project:")) {
         const pid = v.slice(8);
-        const proj = state.projects.find((p) => p.id === pid);
+        // 名字先看已有记忆的那份，没有再看宿主的清单（还没有记忆的项目只在那边）
+        const proj = state.projects.find((p) => p.id === pid && p.name) ?? state.hostProjects.find((p) => p.id === pid);
         state.draft.customScope = false;
         state.draft.scope = { type: "project", project: pid, ...(proj?.name ? { name: proj.name } : {}) };
       }

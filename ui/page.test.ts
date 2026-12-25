@@ -5,8 +5,8 @@ import { detailEffect, importRefusal, mergeChangedIds } from "./logic.ts";
 import { readBundle, readChanged, readDetail, readHits, readImport, readLimits, readList, readPatch } from "./read.ts";
 import { MemoryClient } from "./rpc.ts";
 import { createInitialState, createNewDraft, draftChanges, draftFromRecord, hasUnsavedWork } from "./state.ts";
-import { addTags, defaultFilter, isComposingKey, listNavIndex, trapIndex } from "./logic.ts";
-import { renderDiscardModal, renderImportResultModal, renderRenameTagModal } from "./render-detail.ts";
+import { addTags, archivedReasonLabel, defaultFilter, isComposingKey, listNavIndex, scopeOptions, trapIndex } from "./logic.ts";
+import { renderDetailPane, renderDiscardModal, renderImportResultModal, renderRenameTagModal } from "./render-detail.ts";
 import { renderListItems } from "./render-list.ts";
 import { readRecord } from "./read.ts";
 import { DEFAULT_LIMITS } from "./types.ts";
@@ -67,7 +67,7 @@ const record = (id: string, over: Record<string, unknown> = {}) => ({
   useCount: 0,
   ...over,
 });
-const listOf = (...items: unknown[]) => ({ items, projects: [], tags: {}, limits: DEFAULT_LIMITS });
+const listOf = (...items: unknown[]) => ({ items, projects: [], tags: {}, limits: DEFAULT_LIMITS, hostProjects: [] });
 
 test("导入前当场拦：选的文件太多、单个文件大得离谱，说得出原因；正常的放行", () => {
   const f = (name: string, size = 1000) => ({ name, size });
@@ -475,4 +475,70 @@ test("标签改名没成：弹窗留着、填的名字不丢；成了才关", as
   await p.actions.confirmRenameTag("new");
   assert.equal(p.state.modal, null);
   assert.equal(p.toasts.at(-1), "已更新 3 条记忆的标签");
+});
+
+// ---- 范围下拉、归档原因 ----
+
+test("范围下拉：已有记忆的项目在前，宿主里还没有记忆的项目跟在后面，不用手填项目号；草稿指着的已移除项目也留着", () => {
+  const withMem = [{ id: "pa", name: "alpha" }, { id: "pb" }];
+  const host = [{ id: "pb", name: "beta" }, { id: "p_empty", name: "还没有记忆的" }, { id: "pa", name: "alpha" }];
+  assert.deepEqual(scopeOptions(withMem, host), [
+    { id: "pa", name: "alpha", label: "alpha" },
+    { id: "pb", name: "beta", label: "beta" },
+    { id: "p_empty", name: "还没有记忆的", label: "还没有记忆的" },
+  ]);
+  assert.deepEqual(scopeOptions(withMem, host, { id: "p_gone", name: "已移除的" })[0], { id: "p_gone", name: "已移除的", label: "已移除的" });
+  assert.equal(scopeOptions(withMem, host, { id: "pa" }).length, 3, "草稿指着的就是已有的：不重复");
+  assert.deepEqual(scopeOptions([], []), []);
+  assert.deepEqual(readList({ ...listOf(), hostProjects: [{ id: "p1", name: "一" }, { id: "" }, 3] }).hostProjects, [{ id: "p1", name: "一" }]);
+});
+
+const detailOf = (over: Record<string, unknown>) => {
+  const m = readRecord(record("m-aaaaaa", over))!;
+  return (hostProjects: { id: string; name?: string }[]) =>
+    renderDetailPane({
+      draft: draftFromRecord(m, []),
+      record: m,
+      backlinks: [],
+      versions: [],
+      allItems: readList(listOf(item("m-aaaaaa"), item("m-bbbbbb", { title: "取代它的那条" }))).items,
+      projects: [{ id: "pa", name: "alpha", count: 1 }],
+      hostProjects,
+      allTags: [],
+      limits: DEFAULT_LIMITS,
+      previewMode: false,
+      listLoading: false,
+      loading: false,
+      detailError: null,
+      saving: false,
+      error: null,
+      remoteStale: false,
+      conflict: false,
+      budget: null,
+    });
+};
+
+test("详情页：宿主给了项目清单就能直接选还没有记忆的项目，不再出「自定义项目」；给不了才留着那条退路", () => {
+  const render = detailOf({});
+  const html = render([{ id: "pa", name: "alpha" }, { id: "p_empty", name: "空项目" }]);
+  assert.match(html, /<option value="project:p_empty" >项目：空项目<\/option>/);
+  assert.doesNotMatch(html, /__custom__/);
+  assert.match(render([]), /<option value="__custom__" >自定义项目…<\/option>/);
+});
+
+test("归档原因给主人看中文：被取代的说出是哪条、能点过去；撤回、主人归档、导入各有说法；agent 写的原因原样", () => {
+  const titleOf = (id: string) => (id === "m-bbbbbb" ? "取代它的那条" : undefined);
+  assert.deepEqual(archivedReasonLabel("superseded by m-bbbbbb", titleOf), { text: "已被另一条取代", jumpId: "m-bbbbbb", jumpTitle: "取代它的那条" });
+  assert.deepEqual(archivedReasonLabel("superseded by m-zzzzzz", titleOf), { text: "已被另一条取代", jumpId: "m-zzzzzz", jumpTitle: "m-zzzzzz" });
+  assert.deepEqual(archivedReasonLabel("undone by owner", titleOf), { text: "你撤回了这次写入" });
+  assert.deepEqual(archivedReasonLabel("archived by owner", titleOf), { text: "你归档的" });
+  assert.deepEqual(archivedReasonLabel("archived on import", titleOf), { text: "导入时就是已归档的" });
+  assert.deepEqual(archivedReasonLabel("结论是错的", titleOf), { text: "原因：结论是错的" });
+  assert.equal(archivedReasonLabel(undefined, titleOf), null);
+  assert.equal(archivedReasonLabel("superseded by <script>", titleOf)?.text, "原因：superseded by <script>");
+
+  const html = detailOf({ status: "archived", archivedReason: "superseded by m-bbbbbb" })([]);
+  assert.match(html, /已归档，agent 搜不到这条（已被另一条取代：<button type="button" class="wiki-link" data-jump-id="m-bbbbbb"[^>]*>取代它的那条<\/button>）/);
+  assert.doesNotMatch(html, /superseded by/);
+  assert.match(detailOf({ status: "archived", archivedReason: "<b>x</b>" })([]), /原因：&lt;b&gt;x&lt;\/b&gt;/);
 });

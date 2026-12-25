@@ -274,3 +274,31 @@ test("memory.changed 带上改了哪几条、是哪个页面发起的：页面�
   await h.page("remove", { id, client: "page-1" });
   assert.deepEqual(last()?.data, { ids: [id], client: "page-1" });
 });
+
+test("列表带上宿主里现有的项目（含还没有记忆的）：逐项查；宿主给不了、调用出错都当没有", async () => {
+  const h = host();
+  await h.page("create", { title: "t", body: "b", scope: { type: "project", project: "pa", name: "alpha" } });
+  type List = { items: unknown[]; hostProjects: { id: string; name?: string }[] };
+  const withHost = (list: unknown) => h.run("memory.list", null, null, { projects: { list } }) as Promise<List>;
+  const got = await withHost(async () => [
+    { id: "pa", name: "alpha", path: "/x/alpha" },
+    { id: "p_empty", name: "还没有记忆的", path: "/x/empty" },
+    { id: "pa", name: "重复的" },
+    { id: "", name: "没有 id" },
+    { id: 7 },
+    null,
+    { id: "p_noname" },
+    { id: "x".repeat(201) },
+  ]);
+  assert.deepEqual(got.hostProjects, [
+    { id: "pa", name: "alpha" },
+    { id: "p_empty", name: "还没有记忆的" },
+    { id: "p_noname" },
+  ]);
+  assert.equal(got.items.length, 1);
+  assert.deepEqual((await (h.page("list") as unknown as Promise<List>)).hostProjects, [], "老宿主没有 ctx.projects");
+  assert.deepEqual((await withHost(async () => { throw new Error("boom"); })).hostProjects, []);
+  assert.deepEqual((await withHost(async () => "不是数组")).hostProjects, []);
+  assert.deepEqual((await withHost("不是函数")).hostProjects, []);
+  await assert.rejects(h.run("memory.list", { surplus: true }, null, { projects: { list: async () => [] } }), /列表不接受参数/);
+});

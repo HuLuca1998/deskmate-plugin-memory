@@ -3,19 +3,21 @@
  */
 import { ICONS } from "./icons.ts";
 import {
+  archivedReasonLabel,
   charCount,
   esc,
   formatAbsoluteTime,
   formatBudgetNotice,
   KIND_LABELS,
-  projectDisplayName,
   renderMarkdownPreview,
+  scopeOptions,
 } from "./logic.ts";
 import type { DraftMemory } from "./state.ts";
 import {
   KINDS,
   type Backlink,
   type BudgetInfo,
+  type HostProject,
   type Limits,
   type MemoryListItem,
   type MemoryRecord,
@@ -30,6 +32,7 @@ export interface DetailRenderState {
   versions: VersionSummary[];
   allItems: MemoryListItem[];
   projects: ProjectSummary[];
+  hostProjects: HostProject[];
   allTags: string[];
   limits: Limits;
   previewMode: boolean;
@@ -243,13 +246,16 @@ export function renderDetailPane(state: DetailRenderState): string {
       ? `project:${draft.scope.project}`
       : "general";
 
-  const scopeProjects = [...projects];
-  if (draft.scope.type === "project") {
-    const { project, name } = draft.scope;
-    if (!scopeProjects.some((p) => p.id === project)) {
-      scopeProjects.unshift({ id: project, ...(name ? { name } : {}), count: 0 });
-    }
-  }
+  const scopeProjects = scopeOptions(
+    projects,
+    state.hostProjects,
+    draft.scope.type === "project"
+      ? { id: draft.scope.project, ...(draft.scope.name ? { name: draft.scope.name } : {}) }
+      : undefined,
+  );
+  // 宿主给了项目清单就不用手填项目号了；给不了（老宿主）才留着「自定义项目」这条退路
+  const allowCustom = state.hostProjects.length === 0 || draft.customScope;
+  const archived = isArchived ? archivedReasonLabel(record?.archivedReason, (id) => allItems.find((x) => x.id === id)?.title) : null;
 
   const titleById = (id: string) =>
     allItems.find((x) => x.id === id)?.title ?? draft.links.find((l) => l.to === id)?.title;
@@ -316,7 +322,15 @@ export function renderDetailPane(state: DetailRenderState): string {
       ${
         isArchived
           ? `<div class="inline-banner warn" role="status">
-              <span class="banner-text">${ICONS.archive}<span>已归档，agent 搜不到这条${record?.archivedReason ? `（${esc(record.archivedReason)}）` : ""}。</span></span>
+              <span class="banner-text">${ICONS.archive}<span>已归档，agent 搜不到这条${
+                archived
+                  ? `（${esc(archived.text)}${
+                      archived.jumpId
+                        ? `：<button type="button" class="wiki-link" data-jump-id="${esc(archived.jumpId)}" title="打开取代它的那条">${esc(archived.jumpTitle ?? archived.jumpId)}</button>`
+                        : ""
+                    }）`
+                  : ""
+              }。</span></span>
               <button type="button" class="icon-btn xs" id="restore-inline-btn" title="恢复为活跃" aria-label="恢复为活跃">${ICONS.archiveRestore}</button>
             </div>`
           : ""
@@ -362,8 +376,8 @@ export function renderDetailPane(state: DetailRenderState): string {
             <label class="field-label" for="select-scope">范围</label>
             <select id="select-scope" class="select-input">
               <option value="general" ${scopeValue === "general" ? "selected" : ""}>非项目（任意对话可读）</option>
-              ${scopeProjects.map((p) => `<option value="project:${esc(p.id)}" ${scopeValue === `project:${p.id}` ? "selected" : ""}>项目：${esc(projectDisplayName(p.id, p.name))}</option>`).join("")}
-              <option value="__custom__" ${scopeValue === "__custom__" ? "selected" : ""}>自定义项目…</option>
+              ${scopeProjects.map((p) => `<option value="project:${esc(p.id)}" ${scopeValue === `project:${p.id}` ? "selected" : ""}>项目：${esc(p.label)}</option>`).join("")}
+              ${allowCustom ? `<option value="__custom__" ${scopeValue === "__custom__" ? "selected" : ""}>自定义项目…</option>` : ""}
             </select>
             ${
               draft.customScope

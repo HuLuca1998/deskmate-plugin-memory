@@ -123,6 +123,13 @@ export interface ListResponse {
   projects: ProjectSummary[];
   tags: Record<string, number>;
   limits: Limits;
+  /** 宿主里现有的项目（含还没有记忆的）：选范围时用。老宿主给不了就是空的 */
+  hostProjects: HostProject[];
+}
+
+export interface HostProject {
+  id: string;
+  name?: string;
 }
 
 export interface VersionSummary {

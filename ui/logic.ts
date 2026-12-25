@@ -22,6 +22,7 @@ import {
 
 export {
   addTags,
+  archivedReasonLabel,
   charCount,
   deriveProjects,
   esc,
@@ -37,6 +38,7 @@ export {
   parseTagInput,
   projectDisplayName,
   renderMarkdownPreview,
+  scopeOptions,
   STALE_DAYS,
 } from "./format.ts";
 

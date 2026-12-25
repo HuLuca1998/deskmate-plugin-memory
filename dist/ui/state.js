@@ -4,6 +4,7 @@ export function createInitialState() {
     return {
         items: [],
         projects: [],
+        hostProjects: [],
         tagMap: {},
         limits: DEFAULT_LIMITS,
         filter: defaultFilter(),
