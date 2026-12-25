@@ -154,12 +154,24 @@ export interface BudgetInfo {
   used: number;
   limit: number;
   /** 设了带入却放不下、对话开头带不进的那几条 */
-  dropped?: { id: string; title: string }[];
+  dropped?: MemoryRef[];
+}
+
+/** 指着一条记忆：id 和标题 */
+export interface MemoryRef {
+  id: string;
+  title: string;
 }
 
 export interface PatchResponse {
   memory: MemoryRecord;
   budget?: BudgetInfo;
+  /** 这次把关联设成「取代」，后台顺带归档了谁 */
+  superseded?: MemoryRef[];
+  /** 页面读到的版本已经不是最新的：后台没写，memory 是现在的样子 */
+  conflict?: true;
+  /** 内容没变，后台没写 */
+  unchanged?: true;
 }
 
 export interface ExportFile {

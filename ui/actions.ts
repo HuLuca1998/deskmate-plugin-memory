@@ -13,7 +13,6 @@ import {
 import type { MemoryClient } from "./rpc.ts";
 import { draftFromRecord, resolveDraftScope, type AppState } from "./state.ts";
 import {
-  DEFAULT_LIMITS,
   type ExportFile,
   type MemoryListItem,
   type Scope,
@@ -32,6 +31,7 @@ export function createActions(deps: ActionDeps) {
   const { state, getClient, renderList, renderDetail, renderModal, toast } = deps;
   let searchSeq = 0;
   let detailSeq = 0;
+  let listSeq = 0;
 
   const visibleItems = (): MemoryListItem[] =>
     selectVisibleItems(state.items, state.filter, state.query, state.searchHits);
@@ -49,10 +49,13 @@ export function createActions(deps: ActionDeps) {
     try {
       const res = await client.search(parsed.text);
       if (seq !== searchSeq) return;
-      state.searchHits = Array.isArray(res.hits) ? res.hits : [];
+      state.searchHits = res.hits;
       renderList();
     } catch (e) {
       if (seq !== searchSeq) return;
+      // 这次没搜成：不能接着用上一个词的命中（高亮已经按新词画了），退回本地匹配
+      state.searchHits = null;
+      renderList();
       toast(e instanceof Error ? e.message : "搜索失败", "danger");
     }
   }
@@ -97,12 +100,15 @@ export function createActions(deps: ActionDeps) {
       state.listError = null;
       renderList();
     }
+    // 两次叠着发时只认最后发的那次：先发的后回来不能盖掉新的
+    const seq = ++listSeq;
     try {
       const res = await client.list();
+      if (seq !== listSeq) return;
       state.items = res.items;
       state.projects = deriveProjects(res.items, res.projects);
       state.tagMap = res.tags;
-      state.limits = res.limits ?? DEFAULT_LIMITS;
+      state.limits = res.limits;
       state.listLoading = false;
       state.listError = null;
 
@@ -126,6 +132,7 @@ export function createActions(deps: ActionDeps) {
         renderDetail();
       }
     } catch (e) {
+      if (seq !== listSeq) return;
       state.listLoading = false;
       state.listError = e instanceof Error ? e.message : "读取记忆列表失败";
       renderList();

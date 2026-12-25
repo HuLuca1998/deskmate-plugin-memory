@@ -1,3 +1,12 @@
+import {
+  readBundle,
+  readDetail,
+  readHits,
+  readImport,
+  readList,
+  readPatch,
+  readRecord,
+} from "./read.ts";
 import type {
   DetailResponse,
   ExportBundle,
@@ -27,6 +36,8 @@ export interface CreatePayload {
 
 export interface PatchPayload {
   id: string;
+  /** 页面读到的版本：带上的话后台对不上就不写、回 conflict */
+  rev?: number;
   kind?: Kind;
   title?: string;
   hook?: string;
@@ -44,7 +55,8 @@ export class MemoryClient {
     this.ctx = ctx;
   }
 
-  call<T>(op: string, args?: unknown): Promise<T> {
+  /** 调后台的 memory.<op>。回来的东西当 unknown：下面每个方法都过一遍 read.ts 再交出去，页面只用下面那些方法 */
+  call<T = unknown>(op: string, args?: unknown): Promise<T> {
     return this.ctx.call<T>(`memory.${op}`, args);
   }
 
@@ -53,48 +65,57 @@ export class MemoryClient {
     return this.ctx.onMessage("memory.changed", () => fn());
   }
 
-  list(): Promise<ListResponse> {
-    return this.call<ListResponse>("list");
+  async list(): Promise<ListResponse> {
+    return readList(await this.call("list"));
   }
 
-  detail(id: string): Promise<DetailResponse> {
-    return this.call<DetailResponse>("detail", { id });
+  async detail(id: string): Promise<DetailResponse> {
+    return readDetail(await this.call("detail", { id }));
   }
 
-  search(query: string): Promise<SearchResponse> {
-    return this.call<SearchResponse>("search", { query });
+  async search(query: string): Promise<SearchResponse> {
+    return { hits: readHits(await this.call("search", { query })) };
   }
 
-  create(payload: CreatePayload): Promise<PatchResponse> {
-    return this.call<PatchResponse>("create", payload);
+  async create(payload: CreatePayload): Promise<PatchResponse> {
+    return readPatch(await this.call("create", payload));
   }
 
-  patch(payload: PatchPayload): Promise<PatchResponse> {
-    return this.call<PatchResponse>("patch", payload);
+  async patch(payload: PatchPayload): Promise<PatchResponse> {
+    return readPatch(await this.call("patch", payload));
   }
 
-  setStatus(id: string, status: "active" | "archived"): Promise<{ memory: MemoryRecord }> {
-    return this.call<{ memory: MemoryRecord }>("setStatus", { id, status });
+  async setStatus(id: string, status: "active" | "archived"): Promise<{ memory: MemoryRecord }> {
+    return { memory: must(readRecord(rec(await this.call("setStatus", { id, status }))?.memory)) };
   }
 
-  remove(id: string): Promise<{ removed: string }> {
-    return this.call<{ removed: string }>("remove", { id });
+  async remove(id: string): Promise<void> {
+    await this.call("remove", { id });
   }
 
-  revert(id: string, rev: number): Promise<{ memory: MemoryRecord }> {
-    return this.call<{ memory: MemoryRecord }>("revert", { id, rev });
+  async revert(id: string, rev: number): Promise<{ memory: MemoryRecord }> {
+    return { memory: must(readRecord(rec(await this.call("revert", { id, rev }))?.memory)) };
   }
 
-  renameTag(from: string, to: string): Promise<{ changed: number }> {
-    return this.call<{ changed: number }>("renameTag", { from, to });
+  async renameTag(from: string, to: string): Promise<{ changed: number }> {
+    const n = rec(await this.call("renameTag", { from, to }))?.changed;
+    return { changed: typeof n === "number" && Number.isFinite(n) ? n : 0 };
   }
 
   /** 全部记忆连成一个文件（页面只下载这一个；不带参数的 export 是一条一个文件） */
-  exportBundle(): Promise<ExportBundle> {
-    return this.call<ExportBundle>("export", { bundle: true });
+  async exportBundle(): Promise<ExportBundle> {
+    return readBundle(await this.call("export", { bundle: true }));
   }
 
-  importFiles(files: ExportFile[]): Promise<ImportResponse> {
-    return this.call<ImportResponse>("import", { files });
+  async importFiles(files: ExportFile[]): Promise<ImportResponse> {
+    return readImport(await this.call("import", { files }));
   }
+}
+
+const rec = (v: unknown): Record<string, unknown> | undefined =>
+  typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
+
+function must(m: MemoryRecord | undefined): MemoryRecord {
+  if (!m) throw new Error("后台回的记忆不成形");
+  return m;
 }

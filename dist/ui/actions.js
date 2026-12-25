@@ -1,10 +1,11 @@
 import { charCount, deriveProjects, formatBudgetNotice, importRefusal, normalizeTag, parseSearchQuery, selectVisibleItems } from "./logic.js";
 import { draftFromRecord, resolveDraftScope } from "./state.js";
-import { DEFAULT_LIMITS } from "./types.js";
+import "./types.js";
 export function createActions(deps) {
     const { state, getClient, renderList, renderDetail, renderModal, toast } = deps;
     let searchSeq = 0;
     let detailSeq = 0;
+    let listSeq = 0;
     const visibleItems = ()=>selectVisibleItems(state.items, state.filter, state.query, state.searchHits);
     async function runSearch(rawQuery) {
         const client = getClient();
@@ -19,10 +20,12 @@ export function createActions(deps) {
         try {
             const res = await client.search(parsed.text);
             if (seq !== searchSeq) return;
-            state.searchHits = Array.isArray(res.hits) ? res.hits : [];
+            state.searchHits = res.hits;
             renderList();
         } catch (e) {
             if (seq !== searchSeq) return;
+            state.searchHits = null;
+            renderList();
             toast(e instanceof Error ? e.message : "搜索失败", "danger");
         }
     }
@@ -64,12 +67,14 @@ export function createActions(deps) {
             state.listError = null;
             renderList();
         }
+        const seq = ++listSeq;
         try {
             const res = await client.list();
+            if (seq !== listSeq) return;
             state.items = res.items;
             state.projects = deriveProjects(res.items, res.projects);
             state.tagMap = res.tags;
-            state.limits = res.limits ?? DEFAULT_LIMITS;
+            state.limits = res.limits;
             state.listLoading = false;
             state.listError = null;
             if (parseSearchQuery(state.query).text) {
@@ -91,6 +96,7 @@ export function createActions(deps) {
                 renderDetail();
             }
         } catch (e) {
+            if (seq !== listSeq) return;
             state.listLoading = false;
             state.listError = e instanceof Error ? e.message : "读取记忆列表失败";
             renderList();
