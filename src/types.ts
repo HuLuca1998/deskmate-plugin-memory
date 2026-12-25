@@ -79,6 +79,16 @@ export interface Version {
   memory: Memory;
 }
 
+/** 一张回执：撤回回到 before，恢复回到 after；before 为空是新建的 */
+export interface ReceiptRecord {
+  id: string;
+  memory: string;
+  action: "create" | "update" | "archive";
+  before: Memory | null;
+  after: Memory;
+  at: string;
+}
+
 /** 来处：哪个对话、哪个项目在问；没有项目（命令行挂载）只看得到非项目的 */
 export interface Origin {
   session?: string;

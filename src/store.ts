@@ -1,6 +1,16 @@
 import { memoryLimiter, type WriteLimiter } from "./limit.ts";
 import { SearchIndex, recencyBoost } from "./search.ts";
-import { type Kind, LIMITS, type Memory, type Origin, type Scope, type Source, type Version } from "./types.ts";
+import { readHistory, readMemory, readReceipt } from "./read.ts";
+import {
+  type Kind,
+  LIMITS,
+  type Memory,
+  type Origin,
+  type ReceiptRecord,
+  type Scope,
+  type Source,
+  type Version,
+} from "./types.ts";
 import {
   InputError,
   kindOf,
@@ -24,15 +34,7 @@ export interface DataPort {
   write(key: string, value: unknown): Promise<void>;
 }
 
-/** 一张回执：撤回回到 before，恢复回到 after；before 为空是新建的 */
-export interface ReceiptRecord {
-  id: string;
-  memory: string;
-  action: "create" | "update" | "archive";
-  before: Memory | null;
-  after: Memory;
-  at: string;
-}
+export type { ReceiptRecord } from "./types.ts";
 
 export interface SaveResult {
   memory: Memory;
@@ -88,17 +90,29 @@ export class MemoryStore {
     return this.index;
   }
 
-  /** 启动时读全量（ctx.data.get() 的整份），坏的条目跳过 */
+  /**
+   * 启动时读全量（ctx.data.get() 的整份）。盘上读回来的逐项查（硬规矩 4）：一条坏的只丢它自己，
+   * 不能让整页打不开；键名和里面的 id 对不上的也不要（防手改、防写了一半）。
+   */
   load(all: Record<string, unknown>): void {
+    const fallback = nowIso(this.now());
+    const receipts: ReceiptRecord[] = [];
     for (const [key, value] of Object.entries(all)) {
       if (key.startsWith("m.")) {
-        const m = readMemory(value);
-        if (m) this.memories.set(m.id, m);
-      } else if (key.startsWith("h.") && Array.isArray(value))
-        this.history.set(key.slice(2), value as Version[]);
-      else if (key.startsWith("r.") && rec(value))
-        this.receipts.set(key.slice(2), value as unknown as ReceiptRecord);
+        const m = readMemory(value, fallback);
+        if (m && m.id === key.slice(2)) this.memories.set(m.id, m);
+      } else if (key.startsWith("h.")) {
+        const id = key.slice(2);
+        const h = readHistory(value, id, fallback);
+        if (h.length) this.history.set(id, h);
+      } else if (key.startsWith("r.")) {
+        const r = readReceipt(value, fallback);
+        if (r && r.id === key.slice(2)) receipts.push(r);
+      }
     }
+    // 「只留最近 200 张」按 Map 的先后删最早的：宿主给键的顺序不一定是写入的先后，按回执自己的时间排一遍
+    receipts.sort((a, b) => a.at.localeCompare(b.at));
+    for (const r of receipts) this.receipts.set(r.id, r);
   }
 
   // ---- 边界 ----
@@ -106,7 +120,10 @@ export class MemoryStore {
   /** 这个来处读得到这条吗：项目的要同一个项目；同事来问的只给 peer */
   visible(m: Memory, o: Origin): boolean {
     if (o.audience === "peer" && m.share !== "peer") return false;
-    return m.scope.type === "general" || m.scope.project === o.project;
+    if (m.scope.type === "general") return true;
+    // 项目记忆要有一个真的项目号才比：缺了的话 undefined === undefined，没有项目的来处反而读得到
+    const p = m.scope.project;
+    return typeof p === "string" && p !== "" && p === o.project;
   }
 
   private find(id: string, o: Origin): Memory {
@@ -543,28 +560,4 @@ function firstLine(body: string, max: number): string {
   const line = body.split("\n").find((l) => l.trim()) ?? "";
   const cs = [...line.replace(/^#+\s*/, "").trim()];
   return cs.length > max ? `${cs.slice(0, max - 1).join("")}…` : cs.join("");
-}
-
-/** 存盘读回来的也逐项查（硬规矩 4）：缺关键字段的丢掉 */
-export function readMemory(v: unknown): Memory | undefined {
-  const r = rec(v);
-  if (!r) return undefined;
-  const ok =
-    typeof r.id === "string" &&
-    typeof r.title === "string" &&
-    typeof r.body === "string" &&
-    typeof r.rev === "number" &&
-    rec(r.scope) !== undefined &&
-    Array.isArray(r.tags) &&
-    Array.isArray(r.links);
-  if (!ok) return undefined;
-  const m = r as unknown as Memory;
-  return {
-    ...m,
-    hook: typeof m.hook === "string" ? m.hook : "",
-    useCount: typeof m.useCount === "number" ? m.useCount : 0,
-    autoload: m.autoload === true,
-    share: m.share === "peer" ? "peer" : "private",
-    status: m.status === "archived" ? "archived" : "active",
-  };
 }

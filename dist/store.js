@@ -1,5 +1,6 @@
 import { memoryLimiter } from "./limit.js";
 import { SearchIndex, recencyBoost } from "./search.js";
+import { readHistory, readMemory, readReceipt } from "./read.js";
 import { LIMITS } from "./types.js";
 import { InputError, kindOf, linksOf, memoryId, mergeLinks, rec, rejectSecrets, tagsOf, text } from "./validate.js";
 const RECEIPTS_KEPT = 200;
@@ -34,17 +35,29 @@ export class MemoryStore {
         return this.index;
     }
     load(all) {
+        const fallback = nowIso(this.now());
+        const receipts = [];
         for (const [key, value] of Object.entries(all)){
             if (key.startsWith("m.")) {
-                const m = readMemory(value);
-                if (m) this.memories.set(m.id, m);
-            } else if (key.startsWith("h.") && Array.isArray(value)) this.history.set(key.slice(2), value);
-            else if (key.startsWith("r.") && rec(value)) this.receipts.set(key.slice(2), value);
+                const m = readMemory(value, fallback);
+                if (m && m.id === key.slice(2)) this.memories.set(m.id, m);
+            } else if (key.startsWith("h.")) {
+                const id = key.slice(2);
+                const h = readHistory(value, id, fallback);
+                if (h.length) this.history.set(id, h);
+            } else if (key.startsWith("r.")) {
+                const r = readReceipt(value, fallback);
+                if (r && r.id === key.slice(2)) receipts.push(r);
+            }
         }
+        receipts.sort((a, b)=>a.at.localeCompare(b.at));
+        for (const r of receipts)this.receipts.set(r.id, r);
     }
     visible(m, o) {
         if (o.audience === "peer" && m.share !== "peer") return false;
-        return m.scope.type === "general" || m.scope.project === o.project;
+        if (m.scope.type === "general") return true;
+        const p = m.scope.project;
+        return typeof p === "string" && p !== "" && p === o.project;
     }
     find(id, o) {
         const m = this.memories.get(id);
@@ -421,19 +434,4 @@ function firstLine(body, max) {
         ...line.replace(/^#+\s*/, "").trim()
     ];
     return cs.length > max ? `${cs.slice(0, max - 1).join("")}…` : cs.join("");
-}
-export function readMemory(v) {
-    const r = rec(v);
-    if (!r) return undefined;
-    const ok = typeof r.id === "string" && typeof r.title === "string" && typeof r.body === "string" && typeof r.rev === "number" && rec(r.scope) !== undefined && Array.isArray(r.tags) && Array.isArray(r.links);
-    if (!ok) return undefined;
-    const m = r;
-    return {
-        ...m,
-        hook: typeof m.hook === "string" ? m.hook : "",
-        useCount: typeof m.useCount === "number" ? m.useCount : 0,
-        autoload: m.autoload === true,
-        share: m.share === "peer" ? "peer" : "private",
-        status: m.status === "archived" ? "archived" : "active"
-    };
 }
