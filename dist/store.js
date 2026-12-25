@@ -4,6 +4,7 @@ import { readHistory, readMemory, readReceipt } from "./read.js";
 import { LIMITS } from "./types.js";
 import { InputError, kindOf, linksOf, memoryId, mergeLinks, rec, rejectSecrets, tagsOf, text } from "./validate.js";
 const RECEIPTS_KEPT = 200;
+const HARD_CAP_FACTOR = 2;
 const nowIso = (now)=>new Date(now).toISOString();
 export class MemoryStore {
     memories = new Map();
@@ -116,8 +117,8 @@ export class MemoryStore {
         };
     }
     get(ids, o) {
-        const out = ids.map((id)=>{
-            const m = this.find(id, o);
+        const found = ids.map((id)=>this.find(id, o));
+        const out = found.map((m)=>{
             this.touch(m);
             const titleOf = (to)=>{
                 const t = this.memories.get(to);
@@ -163,14 +164,16 @@ export class MemoryStore {
     }
     async save(raw, o, by) {
         const r = rec(raw) ?? {};
-        await this.rateLimit(o, by);
         const id = r.id === undefined ? undefined : memoryId(r.id);
         const before = id ? this.find(id, o) : undefined;
         if (before && by.by === "agent" && before.source.by === "owner") throw new InputError("This memory was written by the owner; agents cannot change it. Suggest the change to the owner in the chat instead.");
+        if (before?.status === "archived" && by.by === "agent") throw new InputError(`${before.id} is archived${before.archivedReason ? ` (${before.archivedReason})` : ""} and cannot be changed. Create a new memory instead.`);
         if (before && r.rev !== before.rev) throw new InputError(`rev mismatch: the memory is at rev ${before.rev}. Read it again with memory_get, then retry.`);
         const kind = kindOf(r.kind) ?? before?.kind ?? "project";
         const title = text(r.title, "title", LIMITS.title, !before) ?? before?.title ?? "";
         const body = text(r.body, "body", LIMITS.body, !before) ?? before?.body ?? "";
+        if (!title) throw new InputError("title must not be empty.");
+        if (!body) throw new InputError("body must not be empty.");
         const hook = text(r.hook, "hook", LIMITS.hook) ?? before?.hook ?? firstLine(body, LIMITS.hook);
         rejectSecrets(title, hook, body);
         const tags = tagsOf(r.tags) ?? before?.tags ?? [];
@@ -180,7 +183,13 @@ export class MemoryStore {
         };
         const explicit = linksOf(r.links);
         for (const l of explicit ?? [])if (!known(l.to)) throw new InputError(`links: no memory ${l.to}.`);
-        const merged = mergeLinks(explicit ?? before?.links ?? [], body, id).filter((l)=>known(l.to));
+        const mine = (before?.links ?? []).filter((l)=>known(l.to));
+        const hidden = (before?.links ?? []).filter((l)=>!known(l.to) && this.memories.has(l.to));
+        const merged = [
+            ...mergeLinks(explicit ?? mine, body, id).filter((l)=>known(l.to)),
+            ...hidden
+        ];
+        if (merged.length > LIMITS.links) throw new InputError(`${merged.length} links; the limit is ${LIMITS.links}.`);
         const hadSupersedes = supersededIds(before);
         const keptActive = [];
         const links = [];
@@ -230,6 +239,15 @@ export class MemoryStore {
             updatedAt: at,
             useCount: 0
         };
+        if (before && sameContent(before, memory)) return {
+            memory: before,
+            unchanged: true,
+            duplicates: [],
+            superseded: [],
+            keptActive
+        };
+        if (!before && by.by === "agent") this.capacity(scope);
+        await this.rateLimit(o, by);
         const duplicates = before ? [] : this.similar(memory, o);
         await this.put(memory, before ?? null, by);
         const superseded = await this.supersede(memory, before ?? null, o, by);
@@ -247,11 +265,11 @@ export class MemoryStore {
     }
     async archive(raw, o, by) {
         const r = rec(raw) ?? {};
-        await this.rateLimit(o, by);
         const before = this.find(memoryId(r.id), o);
         const reason = text(r.reason, "reason", LIMITS.reason, true) ?? "";
         if (by.by === "agent" && before.source.by === "owner") throw new InputError("This memory was written by the owner; agents cannot archive it. Suggest it to the owner instead.");
         if (before.status === "archived") throw new InputError(`${before.id} is already archived.`);
+        await this.rateLimit(o, by);
         const memory = {
             ...before,
             status: "archived",
@@ -423,6 +441,13 @@ export class MemoryStore {
             } : {}
         };
     }
+    capacity(scope) {
+        const project = scope.type === "project" ? scope.project : undefined;
+        const max = (project ? LIMITS.softProject : LIMITS.softGeneral) * HARD_CAP_FACTOR;
+        let n = 0;
+        for (const m of this.memories.values())if (m.status === "active" && (m.scope.type === "project" ? m.scope.project : undefined) === project) n++;
+        if (n >= max) throw new InputError(`There are already ${n} active ${project ? "memories in this project" : "general memories"} (limit ${max}). Do not add more: update or archive existing ones (memory_search first), and tell the owner the memories need tidying.`);
+    }
     async rateLimit(o, by) {
         if (by.by === "agent") await this.limiter.hit(o.session ?? "");
     }
@@ -458,6 +483,18 @@ export function indexLine(m) {
             archived: m.archivedReason ?? true
         } : {}
     };
+}
+function sameContent(a, b) {
+    const pick = (m)=>[
+            m.kind,
+            m.title,
+            m.hook,
+            m.body,
+            m.tags,
+            m.links,
+            m.scope
+        ];
+    return JSON.stringify(pick(a)) === JSON.stringify(pick(b));
 }
 function supersededIds(m) {
     return new Set((m?.links ?? []).filter((l)=>l.rel === "supersedes").map((l)=>l.to));

@@ -40,7 +40,9 @@ export type { ReceiptRecord } from "./types.ts";
 
 export interface SaveResult {
   memory: Memory;
-  receipt: ReceiptRecord;
+  /** 没有回执：内容没变（unchanged），什么都没写 */
+  receipt?: ReceiptRecord;
+  unchanged?: true;
   duplicates: { id: string; title: string }[];
   /** 这次改动顺带把「开场带入」关了（agent 改了一条带入的记忆） */
   autoloadOff?: true;
@@ -51,6 +53,8 @@ export interface SaveResult {
 }
 
 const RECEIPTS_KEPT = 200;
+/** 活跃条数到软上限的几倍就拒 agent 的新建 */
+const HARD_CAP_FACTOR = 2;
 const nowIso = (now: number) => new Date(now).toISOString();
 
 export class MemoryStore {
@@ -208,8 +212,9 @@ export class MemoryStore {
 
   /** 全文 + 关联的标题；记一笔用到 */
   get(ids: string[], o: Origin) {
-    const out = ids.map((id) => {
-      const m = this.find(id, o);
+    // 先全部找到：一批里有一个看不到就整批失败，不能前面几条已经记了一次「用到」
+    const found = ids.map((id) => this.find(id, o));
+    const out = found.map((m) => {
       this.touch(m);
       const titleOf = (to: string) => {
         const t = this.memories.get(to);
@@ -268,12 +273,16 @@ export class MemoryStore {
    */
   async save(raw: unknown, o: Origin, by: Source): Promise<SaveResult> {
     const r = rec(raw) ?? {};
-    await this.rateLimit(o, by);
     const id = r.id === undefined ? undefined : memoryId(r.id);
     const before = id ? this.find(id, o) : undefined;
     if (before && by.by === "agent" && before.source.by === "owner")
       throw new InputError(
         "This memory was written by the owner; agents cannot change it. Suggest the change to the owner in the chat instead.",
+      );
+    // 归档的记忆搜不到、agent 也恢复不了：往里写等于写了没人读得到，还以为成功了
+    if (before?.status === "archived" && by.by === "agent")
+      throw new InputError(
+        `${before.id} is archived${before.archivedReason ? ` (${before.archivedReason})` : ""} and cannot be changed. Create a new memory instead.`,
       );
     if (before && r.rev !== before.rev)
       throw new InputError(
@@ -282,6 +291,9 @@ export class MemoryStore {
     const kind = kindOf(r.kind) ?? before?.kind ?? "project";
     const title = text(r.title, "title", LIMITS.title, !before) ?? before?.title ?? "";
     const body = text(r.body, "body", LIMITS.body, !before) ?? before?.body ?? "";
+    // 更新时给了空白的标题、正文不能把原来的清空（"" ?? x 取的是 ""）
+    if (!title) throw new InputError("title must not be empty.");
+    if (!body) throw new InputError("body must not be empty.");
     const hook =
       text(r.hook, "hook", LIMITS.hook) ??
       before?.hook ??
@@ -295,10 +307,14 @@ export class MemoryStore {
     const explicit = linksOf(r.links);
     for (const l of explicit ?? [])
       if (!known(l.to)) throw new InputError(`links: no memory ${l.to}.`);
+    // 原有的关联里，这个来处看不见的（别的项目的对话加的）原样留着：agent 没见过它们，谈不上要删；
+    // 以前统一按当前来处过滤，在 A 项目里改一下非项目记忆的摘要，它指向 B 项目的关联就没了
+    const mine = (before?.links ?? []).filter((l) => known(l.to));
+    const hidden = (before?.links ?? []).filter((l) => !known(l.to) && this.memories.has(l.to));
     // 正文里 [[id]] 指向不存在的（比如导入时还没建的）不算关联，不报错
-    const merged = mergeLinks(explicit ?? before?.links ?? [], body, id).filter(
-      (l) => known(l.to),
-    );
+    const merged = [...mergeLinks(explicit ?? mine, body, id).filter((l) => known(l.to)), ...hidden];
+    if (merged.length > LIMITS.links)
+      throw new InputError(`${merged.length} links; the limit is ${LIMITS.links}.`);
     // agent 不能归档主人写的，「取代」不是绕过去的路：这样的关联存成 related，并在结果里告诉 agent 旧的还活着
     // （原来是悄悄跳过，agent 得到「Saved」以为换掉了，页面上新的那条还挂着「取代」）
     const hadSupersedes = supersededIds(before);
@@ -349,6 +365,12 @@ export class MemoryStore {
           updatedAt: at,
           useCount: 0,
         };
+    // 内容一点没变的更新：不涨版本、不占历史（只留 5 版，打转几下真正的旧版本就冲没了）、不出回执
+    if (before && sameContent(before, memory))
+      return { memory: before, unchanged: true, duplicates: [], superseded: [], keptActive };
+    if (!before && by.by === "agent") this.capacity(scope);
+    // 限流放在都查过、真要写之前：不合格的调用不占名额
+    await this.rateLimit(o, by);
     const duplicates = before ? [] : this.similar(memory, o);
     await this.put(memory, before ?? null, by);
     const superseded = await this.supersede(memory, before ?? null, o, by);
@@ -366,7 +388,6 @@ export class MemoryStore {
   /** memory_archive：agent 只能归档 agent 写的 */
   async archive(raw: unknown, o: Origin, by: Source): Promise<SaveResult> {
     const r = rec(raw) ?? {};
-    await this.rateLimit(o, by);
     const before = this.find(memoryId(r.id), o);
     const reason = text(r.reason, "reason", LIMITS.reason, true) ?? "";
     if (by.by === "agent" && before.source.by === "owner")
@@ -375,6 +396,7 @@ export class MemoryStore {
       );
     if (before.status === "archived")
       throw new InputError(`${before.id} is already archived.`);
+    await this.rateLimit(o, by);
     const memory: Memory = {
       ...before,
       status: "archived",
@@ -552,6 +574,23 @@ export class MemoryStore {
     return { type: "project", project: o.project, ...(o.projectName ? { name: o.projectName } : {}) };
   }
 
+  /**
+   * 活跃条数的硬上限（软上限的 2 倍）：到了就拒 agent 的新建、让它先整理。软上限只在页面上提示，
+   * 限流只管每分钟的次数，一个打转的 agent 几小时能把 16 MB 配额写满，之后主人自己在页面上也存不进去。
+   * 主人写的、agent 的修改和归档不受限。
+   */
+  private capacity(scope: Scope): void {
+    const project = scope.type === "project" ? scope.project : undefined;
+    const max = (project ? LIMITS.softProject : LIMITS.softGeneral) * HARD_CAP_FACTOR;
+    let n = 0;
+    for (const m of this.memories.values())
+      if (m.status === "active" && (m.scope.type === "project" ? m.scope.project : undefined) === project) n++;
+    if (n >= max)
+      throw new InputError(
+        `There are already ${n} active ${project ? "memories in this project" : "general memories"} (limit ${max}). Do not add more: update or archive existing ones (memory_search first), and tell the owner the memories need tidying.`,
+      );
+  }
+
   /** 同一个对话一分钟内超过 20 次写，后面的拒掉（防 agent 打转）；主人写的不数 */
   private async rateLimit(o: Origin, by: Source): Promise<void> {
     if (by.by === "agent") await this.limiter.hit(o.session ?? "");
@@ -590,6 +629,12 @@ export function indexLine(m: Memory) {
     updatedAt: m.updatedAt,
     ...(m.status === "archived" ? { archived: m.archivedReason ?? true } : {}),
   };
+}
+
+/** 内容有没有变：只比 agent 能改的那几项（版本号、时间、带入这些跟着内容走的不算） */
+function sameContent(a: Memory, b: Memory): boolean {
+  const pick = (m: Memory) => [m.kind, m.title, m.hook, m.body, m.tags, m.links, m.scope];
+  return JSON.stringify(pick(a)) === JSON.stringify(pick(b));
 }
 
 /** 这条记忆上已有的取代关联指向谁 */

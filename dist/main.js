@@ -8,7 +8,8 @@ const changed = (ctx)=>ctx.emit("memory.changed", {}).catch(()=>{});
 const tool = (name)=>async (params, ctx)=>{
         const out = await withStore(ctx, (store)=>runTool(store, name, params, ctx.origin));
         const local = TOOL_SPECS.find((t)=>t.name === name)?.effect === "local";
-        if (local && !("isError" in out && out.isError)) await changed(ctx);
+        const unchanged = "structuredContent" in out && out.structuredContent?.unchanged === true;
+        if (local && !("isError" in out && out.isError) && !unchanged) await changed(ctx);
         return out;
     };
 const page = (fn, mutating = false)=>async (params, ctx)=>{

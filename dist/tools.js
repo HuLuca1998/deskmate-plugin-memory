@@ -106,6 +106,10 @@ function saved(res, verb) {
         status: m.status
     };
     let line = `${verb} ${m.id} (rev ${m.rev}).`;
+    if (res.unchanged) {
+        structured.unchanged = true;
+        line = `Nothing changed: ${m.id} already has exactly this content (still rev ${m.rev}).`;
+    }
     if (res.duplicates.length) {
         structured.possibleDuplicates = res.duplicates;
         line += ` Possible duplicates: ${res.duplicates.map((d)=>`${d.id} "${d.title}"`).join(", ")}. Decide whether to merge them (update one, archive the other with rel "supersedes").`;
@@ -121,7 +125,9 @@ function saved(res, verb) {
     }
     return {
         ...out(structured, line),
-        view: receiptView(res.receipt)
+        ...res.receipt ? {
+            view: receiptView(res.receipt)
+        } : {}
     };
 }
 export const TOOL_SPECS = [

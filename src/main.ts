@@ -31,7 +31,9 @@ const tool =
   async (params, ctx) => {
     const out = await withStore(ctx, (store) => runTool(store, name, params, ctx.origin));
     const local = TOOL_SPECS.find((t) => t.name === name)?.effect === "local";
-    if (local && !("isError" in out && out.isError)) await changed(ctx);
+    // 没写成（参数错）、内容没变什么都没写的，不推
+    const unchanged = "structuredContent" in out && out.structuredContent?.unchanged === true;
+    if (local && !("isError" in out && out.isError) && !unchanged) await changed(ctx);
     return out;
   };
 

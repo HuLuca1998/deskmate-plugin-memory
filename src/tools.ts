@@ -97,6 +97,10 @@ function saved(res: SaveResult, verb: string): ToolOut {
     status: m.status,
   };
   let line = `${verb} ${m.id} (rev ${m.rev}).`;
+  if (res.unchanged) {
+    structured.unchanged = true;
+    line = `Nothing changed: ${m.id} already has exactly this content (still rev ${m.rev}).`;
+  }
   if (res.duplicates.length) {
     structured.possibleDuplicates = res.duplicates;
     line += ` Possible duplicates: ${res.duplicates
@@ -115,7 +119,8 @@ function saved(res: SaveResult, verb: string): ToolOut {
     line +=
       " This memory was being brought into every conversation; because you changed it, that is now switched off until the owner turns it back on. Tell the owner.";
   }
-  return { ...out(structured, line), view: receiptView(res.receipt) };
+  // 没写就没有回执，对话里不出卡片
+  return { ...out(structured, line), ...(res.receipt ? { view: receiptView(res.receipt) } : {}) };
 }
 
 /** 给 agent 的工具在清单里长什么样（插件接口 3.0：静态写进 deskmate-plugin.json 的 tools，构建时从这里生成） */

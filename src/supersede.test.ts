@@ -43,11 +43,11 @@ test("修改时加的取代：旧的归档；撤回这次修改旧的一起回�
   );
   assert.deepEqual(up.superseded, [{ id: old.memory.id, title: "旧流程" }]);
   assert.equal(status(store, old.memory.id), "archived");
-  await store.undo(up.receipt.id, "undo");
+  await store.undo(up.receipt!.id, "undo");
   assert.equal(status(store, old.memory.id), "active", "撤回修改，旧的回来");
   assert.equal(store.memories.get(old.memory.id)?.archivedReason, undefined);
   assert.deepEqual(store.memories.get(neu.memory.id)?.links, []);
-  await store.undo(up.receipt.id, "redo");
+  await store.undo(up.receipt!.id, "redo");
   assert.equal(status(store, old.memory.id), "archived", "恢复后照样取代");
   assert.deepEqual(store.memories.get(neu.memory.id)?.links, [{ to: old.memory.id, rel: "supersedes" }]);
 });
@@ -105,10 +105,10 @@ test("撤回不带范围：主人后来把记忆挪到非项目，撤回更早�
   const u = await store.save({ id: c.memory.id, rev: 1, body: "b2" }, A, AGENT);
   const cur = store.memories.get(c.memory.id)!;
   await store.put({ ...cur, scope: { type: "general" }, rev: cur.rev + 1 }, cur, OWNER);
-  const back = await store.undo(u.receipt.id, "undo");
+  const back = await store.undo(u.receipt!.id, "undo");
   assert.equal(back.body, "b1");
   assert.deepEqual(back.scope, { type: "general" });
-  assert.deepEqual((await store.undo(u.receipt.id, "redo")).scope, { type: "general" });
+  assert.deepEqual((await store.undo(u.receipt!.id, "redo")).scope, { type: "general" });
 });
 
 test("回执把带入关掉的那次：撤回开回来，恢复照样再关上", async () => {
@@ -117,9 +117,9 @@ test("回执把带入关掉的那次：撤回开回来，恢复照样再关上",
   const on = { ...store.memories.get(a.memory.id)!, autoload: true, rev: 2 };
   await store.put(on, store.memories.get(a.memory.id)!, OWNER);
   const up = await store.save({ id: a.memory.id, rev: 2, body: "别的内容" }, A, AGENT);
-  await store.undo(up.receipt.id, "undo");
+  await store.undo(up.receipt!.id, "undo");
   assert.equal(store.memories.get(a.memory.id)?.autoload, true);
-  const again = await store.undo(up.receipt.id, "redo");
+  const again = await store.undo(up.receipt!.id, "redo");
   assert.equal(again.body, "别的内容");
   assert.equal(again.autoload, false, "恢复的是 agent 的内容，带入要主人看过再开");
 });
@@ -136,7 +136,7 @@ test("回执卡片：带入被关、同时归档了谁都列出来；标题按�
     AGENT,
   );
   type View = { summary: string; receipt: { title: string; changes: { label: string; before?: string; after?: string }[] } };
-  const v = receiptView(up.receipt) as View;
+  const v = receiptView(up.receipt!) as View;
   assert.deepEqual(
     v.receipt.changes.find((x) => x.label === "开场带入"),
     { label: "开场带入", before: "开", after: "关（内容改过了，要你看过再打开）" },
@@ -148,7 +148,7 @@ test("回执卡片：带入被关、同时归档了谁都列出来；标题按�
   assert.equal(v.receipt.changes.find((x) => x.label === "关联")?.after, `取代 ${old.memory.id}`);
 
   const emoji = await store.save({ title: "😀".repeat(40), body: "b", scope: "general" }, A, AGENT);
-  const w = receiptView(emoji.receipt) as View;
+  const w = receiptView(emoji.receipt!) as View;
   assert.doesNotMatch(w.summary, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/, "没有落单的半个字");
   assert.equal([...w.summary].length, 45, "「写入记忆：」加 40 个 emoji 一个不少");
 });
@@ -162,19 +162,19 @@ test("老回执没有取代名单：新建的按当时的取代关联认，撤�
     AGENT,
   );
   // 0.3.3 写下的回执没有 superseded 这一项
-  const key = `r.${neu.receipt.id}`;
+  const key = `r.${neu.receipt!.id}`;
   const legacy = structuredClone(data.get(key)) as Record<string, unknown>;
   delete legacy.superseded;
   data.set(key, legacy);
   const cold = reload();
-  await cold.undo(neu.receipt.id, "undo");
+  await cold.undo(neu.receipt!.id, "undo");
   assert.equal(status(cold, old.memory.id), "active");
-  await cold.undo(neu.receipt.id, "redo");
+  await cold.undo(neu.receipt!.id, "redo");
   assert.equal(status(cold, old.memory.id), "archived");
   // 新写的回执带名单，另起进程读回来也认
   const again = reload();
   const up = await again.save({ title: "再新", body: "x", links: [{ to: neu.memory.id, rel: "supersedes" }] }, A, AGENT);
   const third = reload();
-  await third.undo(up.receipt.id, "undo");
+  await third.undo(up.receipt!.id, "undo");
   assert.equal(status(third, neu.memory.id), "active");
 });
