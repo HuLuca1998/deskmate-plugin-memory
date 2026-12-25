@@ -124,6 +124,8 @@ export async function create(store, raw) {
     } : ALL;
     const { memory, superseded } = await store.save({
         ...r,
+        id: undefined,
+        rev: undefined,
         scope: scope.type,
         autoload: undefined
     }, o, OWNER);

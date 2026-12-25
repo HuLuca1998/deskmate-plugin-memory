@@ -126,8 +126,9 @@ export async function create(store: MemoryStore, raw: unknown) {
           ...(scope.name ? { projectName: scope.name } : {}),
         }
       : ALL;
+  // 新建就是新建：参数里夹带的 id、rev 不认（带着 id 进 save 会变成改那一条）
   const { memory, superseded } = await store.save(
-    { ...r, scope: scope.type, autoload: undefined },
+    { ...r, id: undefined, rev: undefined, scope: scope.type, autoload: undefined },
     o,
     OWNER,
   );

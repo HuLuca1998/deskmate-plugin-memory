@@ -109,6 +109,10 @@ test("主人新建时跨范围关联：非项目的关联项目记忆、项目 A
   assert.deepEqual(inA.memory.links, [{ to: b.memory.id, rel: "related" }]);
   // agent 那边照旧只能关联自己看得见的
   await assert.rejects(store.save({ title: "x", body: "y", links: [{ to: b.memory.id }] }, PA, AGENT), /links: no memory/);
+  // 新建的参数里夹带别的记忆的 id、rev：不认，照样是新建，那一条不被改
+  const sneaky = await owner.create(store, { id: a.memory.id, rev: 1, title: "夹带 id 的", body: "新的", scope: { type: "general" } });
+  assert.notEqual(sneaky.memory.id, a.memory.id);
+  assert.equal(get(store, a.memory.id).title, "A 的约定");
 });
 
 test("主人把关联设成「取代」：新建、编辑都会归档旧的，结果里说归档了谁；主人能取代主人写的；之后再保存不重复归档", async () => {
