@@ -151,6 +151,8 @@ export interface SearchResponse {
 export interface BudgetInfo {
   used: number;
   limit: number;
+  /** 设了带入却放不下、对话开头带不进的那几条 */
+  dropped?: { id: string; title: string }[];
 }
 
 export interface PatchResponse {

@@ -359,6 +359,9 @@ test("时间格式化与预算提示", () => {
   assert.match(formatAbsoluteTime("2026-12-10T08:05:00.000Z"), /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
 
   assert.equal(formatBudgetNotice({ used: 1200, limit: 4000 }).level, "ok");
+  const over = formatBudgetNotice({ used: 3900, limit: 4000, dropped: [{ id: "m1", title: "部署步骤" }] });
+  assert.equal(over.level, "danger");
+  assert.match(over.text, /「部署步骤」/);
   assert.equal(formatBudgetNotice({ used: 3850, limit: 4000 }).level, "warn");
   assert.equal(formatBudgetNotice({ used: 4200, limit: 4000 }).level, "danger");
 });

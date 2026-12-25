@@ -80,7 +80,9 @@ export const commands: Record<string, Command> = {
       ...(projectName ? { projectName } : {}),
       audience: r?.audience === "peer" ? "peer" : "owner",
     };
-    return (await withStore(ctx, (store) => autoloadFor(store, o))) ?? null;
+    const got = await withStore(ctx, (store) => autoloadFor(store, o));
+    // 宿主只认 text 和 items；放不下的那几条是给主人的页面看的，不往这里塞
+    return got ? { text: got.text, items: got.items } : null;
   },
 
   "memory.list": page((store, a) => {

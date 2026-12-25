@@ -55,7 +55,11 @@ export const commands = {
             } : {},
             audience: r?.audience === "peer" ? "peer" : "owner"
         };
-        return await withStore(ctx, (store)=>autoloadFor(store, o)) ?? null;
+        const got = await withStore(ctx, (store)=>autoloadFor(store, o));
+        return got ? {
+            text: got.text,
+            items: got.items
+        } : null;
     },
     "memory.list": page((store, a)=>{
         noArgs("列表", a);

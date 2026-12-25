@@ -109,6 +109,15 @@ export function formatAbsoluteTime(iso) {
 }
 export function formatBudgetNotice(budget, memoryChars = 0) {
     const remaining = Math.max(0, budget.limit - budget.used);
+    const dropped = Array.isArray(budget.dropped) ? budget.dropped : [];
+    if (dropped.length > 0) {
+        const names = dropped.slice(0, 3).map((d)=>`「${String(d?.title ?? "").slice(0, 24)}」`).join("");
+        const more = dropped.length > 3 ? ` 等 ${dropped.length} 条` : "";
+        return {
+            level: "danger",
+            text: `开场带入放不下了（上限 ${budget.limit} 字）：${names}${more}对话开头不会带入，关掉别的或把正文写短些`
+        };
+    }
     if (budget.used > budget.limit) {
         return {
             level: "danger",

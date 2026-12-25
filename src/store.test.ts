@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { autoloadFor } from "./context.ts";
+import { autoloadBudget, autoloadFor } from "./context.ts";
 import { MemoryStore } from "./store.ts";
 import { tokenize } from "./search.ts";
 import { receiptView } from "./tools.ts";
@@ -256,4 +256,24 @@ test("永久删除：本体、历史、回执都没了，盘上搜不到正文�
   assert.doesNotMatch(JSON.stringify([...data.entries()]), /SECRET-BODY/);
   assert.ok(data.has(`r.${b.receipt.id}`), "别的记忆的回执还在");
   await assert.rejects(store.undo(a.receipt.id, "undo"), /too old/);
+});
+
+test("开场带入的预算：最后那行也算在内，整段不超上限；放不下的几条报出来，不是悄悄跳过", async () => {
+  const { store } = setup();
+  const tags = Array.from({ length: 30 }, (_, k) => `tag-number-${String(k).padStart(2, "0")}-long`);
+  const made = [];
+  for (let k = 0; k < 4; k++) {
+    const c = await store.save({ title: `第 ${k} 条`, body: "字".repeat(1000), tags: tags.slice(k * 7, k * 7 + 8) }, A, AGENT);
+    made.push(c.memory);
+  }
+  for (const m of made) store.memories.set(m.id, { ...m, autoload: true });
+  const got = autoloadFor(store, A, false);
+  assert.ok(got);
+  assert.ok(got.text.length <= 4000, `整段 ${got.text.length} 字`);
+  assert.match(got.text, /use memory_search to look them up\./, "最后那行完整，没被截");
+  assert.deepEqual(got.items.map((d) => d.title), ["第 0 条", "第 1 条"]);
+  assert.deepEqual(got.dropped.map((d) => d.title), ["第 2 条", "第 3 条"], "放不下的按名字报出来");
+  const b = autoloadBudget(store, "pa");
+  assert.ok(b.used <= b.limit);
+  assert.deepEqual(b.dropped.map((d) => d.title), ["第 2 条", "第 3 条"]);
 });
