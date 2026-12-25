@@ -168,3 +168,38 @@ test("memory_get 一批里有一个看不到：整批失败，前面几条不记
   store.get([a.memory.id], A);
   assert.equal(store.memories.get(a.memory.id)?.useCount, 1);
 });
+
+test("读的边界：同事来问只读得到可对外的，一条仅自己的回「没有这条」；检索的标签、种类、范围、条数各自生效", async () => {
+  const { store } = setup();
+  const peer: Origin = { ...A, audience: "peer" };
+  const open = await store.save({ title: "对外的约定", body: "b", tags: ["x", "y"] }, A, AGENT);
+  const mine = await store.save({ kind: "user", title: "只给自己的偏好", body: "b", tags: ["x"] }, A, AGENT);
+  assert.equal(mine.memory.share, "private");
+  assert.equal(store.get([open.memory.id], peer)[0]?.title, "对外的约定");
+  assert.throws(() => store.get([mine.memory.id], peer), /^Error: No memory m-[0-9a-z]{6}\.$|No memory/);
+  assert.deepEqual(store.search({}, peer).hits.map((h) => h.title), ["对外的约定"]);
+  assert.equal(store.topTags(peer).includes("y"), true);
+  // 筛选
+  const titles = (input: Parameters<typeof store.search>[0]) => store.search(input, A).hits.map((h) => h.title).sort();
+  assert.deepEqual(titles({ tags: ["x"] }), ["只给自己的偏好", "对外的约定"]);
+  assert.deepEqual(titles({ tags: ["x", "y"] }), ["对外的约定"], "标签要全有");
+  assert.deepEqual(titles({ kind: "user" }), ["只给自己的偏好"]);
+  assert.deepEqual(titles({ scope: "project" }), ["对外的约定"]);
+  assert.deepEqual(titles({ scope: "general" }), ["只给自己的偏好"]);
+  const one = store.search({ limit: 1 }, A);
+  assert.deepEqual([one.total, one.hits.length], [2, 1], "条数只截显示的，总数照实");
+  assert.equal(store.search({ limit: 999 }, A).hits.length, 2);
+  await store.archive({ id: open.memory.id, reason: "过时" }, A, AGENT);
+  assert.deepEqual(titles({}), ["只给自己的偏好"], "归档的搜不到");
+  assert.deepEqual(titles({ archived: true }), ["对外的约定"]);
+});
+
+test("agent 不能归档主人写的记忆：memory_archive 拒掉，记忆照旧活跃", async () => {
+  const { store } = setup();
+  const mine = await store.save({ title: "主人定的", body: "b" }, A, OWNER);
+  await assert.rejects(store.archive({ id: mine.memory.id, reason: "过时" }, A, AGENT), /agents cannot archive it/);
+  assert.equal(store.memories.get(mine.memory.id)?.status, "active");
+  // 主人自己（经页面）当然可以
+  await store.archive({ id: mine.memory.id, reason: "过时" }, A, OWNER);
+  assert.equal(store.memories.get(mine.memory.id)?.status, "archived");
+});
