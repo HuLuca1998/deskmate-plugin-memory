@@ -48,8 +48,10 @@ export function withStore<T>(host: HostPort, fn: (store: MemoryStore) => T | Pro
     const limiter = cacheLimiter(host.cache);
     const ver = await host.data.read(VER);
     let store: MemoryStore;
+    let fresh = false;
     if (cached && typeof ver === "string" && ver === cached.ver) store = cached.store;
     else {
+      fresh = true;
       const all = await host.data.get();
       store = new MemoryStore(port, Date.now, Math.random, limiter);
       store.load(all);
@@ -60,6 +62,8 @@ export function withStore<T>(host: HostPort, fn: (store: MemoryStore) => T | Pro
     }
     store.bind(port, limiter);
     try {
+      // 刚从盘上读的：顺手清掉已删记忆留下的历史和回执（老版本留下的全文）。清不掉不挡这条命令
+      if (fresh) await store.sweep().catch(() => {});
       return await fn(store);
     } catch (e) {
       if (dirty) cached = undefined;

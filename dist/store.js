@@ -10,6 +10,7 @@ export class MemoryStore {
     memories = new Map();
     history = new Map();
     receipts = new Map();
+    leftovers = [];
     index;
     data;
     limiter;
@@ -41,7 +42,13 @@ export class MemoryStore {
     load(all) {
         const fallback = nowIso(this.now());
         const receipts = [];
+        this.leftovers = [];
         for (const [key, value] of Object.entries(all)){
+            const owner = key.startsWith("h.") ? key.slice(2) : key.startsWith("r.") ? rec(value)?.memory : undefined;
+            if (typeof owner === "string" && !Object.hasOwn(all, `m.${owner}`)) {
+                this.leftovers.push(key);
+                continue;
+            }
             if (key.startsWith("m.")) {
                 const m = readMemory(value, fallback);
                 if (m && m.id === key.slice(2)) this.memories.set(m.id, m);
@@ -56,6 +63,12 @@ export class MemoryStore {
         }
         receipts.sort((a, b)=>a.at.localeCompare(b.at));
         for (const r of receipts)this.receipts.set(r.id, r);
+    }
+    async sweep() {
+        const keys = this.leftovers;
+        this.leftovers = [];
+        for (const key of keys)await this.data.write(key, null);
+        return keys.length;
     }
     visible(m, o) {
         if (o.audience === "peer" && m.share !== "peer") return false;

@@ -63,6 +63,8 @@ export class MemoryStore {
   readonly memories = new Map<string, Memory>();
   private readonly history = new Map<string, Version[]>();
   private readonly receipts = new Map<string, ReceiptRecord>();
+  /** 盘上没人要的键：记忆已经删了，历史、回执还留着的 */
+  private leftovers: string[] = [];
   /** 检索索引：头一次搜的时候才建（开场带入、列表用不着它，冷起时省掉这一步） */
   private index: SearchIndex | undefined;
 
@@ -114,7 +116,15 @@ export class MemoryStore {
   load(all: Record<string, unknown>): void {
     const fallback = nowIso(this.now());
     const receipts: ReceiptRecord[] = [];
+    this.leftovers = [];
     for (const [key, value] of Object.entries(all)) {
+      // 记忆已经不在盘上了，它的历史、回执还在：0.3.2 以前「永久删除」不删回执留下的，里面是整条记忆的全文。
+      // 记下来等 sweep 清掉（只看盘上有没有那个键；读不出来的坏记忆不算没了）
+      const owner = key.startsWith("h.") ? key.slice(2) : key.startsWith("r.") ? rec(value)?.memory : undefined;
+      if (typeof owner === "string" && !Object.hasOwn(all, `m.${owner}`)) {
+        this.leftovers.push(key);
+        continue;
+      }
       if (key.startsWith("m.")) {
         const m = readMemory(value, fallback);
         if (m && m.id === key.slice(2)) this.memories.set(m.id, m);
@@ -130,6 +140,14 @@ export class MemoryStore {
     // 「只留最近 200 张」按 Map 的先后删最早的：宿主给键的顺序不一定是写入的先后，按回执自己的时间排一遍
     receipts.sort((a, b) => a.at.localeCompare(b.at));
     for (const r of receipts) this.receipts.set(r.id, r);
+  }
+
+  /** 把 load 时发现的「记忆没了、历史和回执还留着」的键从盘上删掉；回删了几个 */
+  async sweep(): Promise<number> {
+    const keys = this.leftovers;
+    this.leftovers = [];
+    for (const key of keys) await this.data.write(key, null);
+    return keys.length;
   }
 
   // ---- 边界 ----

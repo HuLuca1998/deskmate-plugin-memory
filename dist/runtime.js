@@ -21,8 +21,10 @@ export function withStore(host, fn) {
         const limiter = cacheLimiter(host.cache);
         const ver = await host.data.read(VER);
         let store;
+        let fresh = false;
         if (cached && typeof ver === "string" && ver === cached.ver) store = cached.store;
         else {
+            fresh = true;
             const all = await host.data.get();
             store = new MemoryStore(port, Date.now, Math.random, limiter);
             store.load(all);
@@ -35,6 +37,7 @@ export function withStore(host, fn) {
         }
         store.bind(port, limiter);
         try {
+            if (fresh) await store.sweep().catch(()=>{});
             return await fn(store);
         } catch (e) {
             if (dirty) cached = undefined;

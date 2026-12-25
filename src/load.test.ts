@@ -162,3 +162,30 @@ test("回执只留最近 200 张：冷起后按回执自己的时间挤掉最早
   assert.equal(disk.has("r.r000"), false, "最早的那张被挤掉");
   assert.equal(disk.has("r.r199"), true, "最新的还在");
 });
+
+test("老版本「永久删除」留在盘上的回执和历史：下一条命令冷起时清掉，盘上再搜不到那段正文；还在的记忆的不动", async () => {
+  const { host } = await import("./testing/fake-host.ts");
+  const h = host();
+  const kept = good({ id: "m-good01", source: { by: "agent" } });
+  const gone = good({ id: "m-gone01", body: "不想留的内容XYZ", source: { by: "agent" } });
+  Object.assign(h.data, {
+    "m.m-good01": kept,
+    "r.rkeep": { id: "rkeep", memory: "m-good01", action: "create", before: null, after: kept, at: "2026-12-01T00:00:00.000Z" },
+    "h.m-good01": [{ rev: 1, at: "2026-12-01T00:00:00.000Z", by: { by: "agent" }, memory: good({ rev: 1 }) }],
+    // m.m-gone01 已经被 0.3.1 的「永久删除」删了，这两样留着
+    "r.rgone": { id: "rgone", memory: "m-gone01", action: "update", before: gone, after: gone, at: "2026-12-01T00:00:00.000Z" },
+    "h.m-gone01": [{ rev: 1, at: "2026-12-01T00:00:00.000Z", by: { by: "agent" }, memory: gone }],
+    // 记忆还在盘上、只是读不出来（坏了）：它的回执不算没人要的
+    "m.m-bad001": { id: "m-bad001", title: 7 },
+    "r.rbad": { id: "rbad", memory: "m-bad001", action: "create", before: null, after: good({ id: "m-bad001" }), at: "x" },
+    ver: "v0",
+  });
+  assert.match(JSON.stringify(h.data), /不想留的内容XYZ/);
+  await h.page("list");
+  assert.doesNotMatch(JSON.stringify(h.data), /不想留的内容XYZ/);
+  assert.deepEqual(
+    Object.keys(h.data).filter((k) => k !== "ver").sort(),
+    ["h.m-good01", "m.m-bad001", "m.m-good01", "r.rbad", "r.rkeep"],
+  );
+  assert.notEqual(h.data.ver, "v0", "写过就换版本号");
+});
