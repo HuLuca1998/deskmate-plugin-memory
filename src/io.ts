@@ -138,7 +138,13 @@ export async function importFiles(
       const links = Array.isArray(parsed.fields.links) ? parsed.fields.links : [];
       pending.push({ memory, links });
     } catch (e) {
-      skipped.push({ name, reason: e instanceof Error ? e.message : String(e) });
+      // 只有这个文件本身不合格才算「跳过」。写盘失败（配额满了）不能吞：吞了命令就算成功，
+      // 进程里的缓存比盘上多几条，页面看着导进去了，进程一退就少了。照常抛出去，runtime 会作废缓存
+      if (!(e instanceof InputError))
+        throw new Error(
+          `导入到「${name}」时存不进去，已停下（前面 ${pending.length} 条已导入）：${e instanceof Error ? e.message : String(e)}`,
+        );
+      skipped.push({ name, reason: e.message });
     }
   }
   // 第二遍：正文里的 [[旧 id]] 换成新的，接上批内关联

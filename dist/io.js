@@ -127,9 +127,10 @@ export async function importFiles(store, files) {
                 links
             });
         } catch (e) {
+            if (!(e instanceof InputError)) throw new Error(`导入到「${name}」时存不进去，已停下（前面 ${pending.length} 条已导入）：${e instanceof Error ? e.message : String(e)}`);
             skipped.push({
                 name,
-                reason: e instanceof Error ? e.message : String(e)
+                reason: e.message
             });
         }
     }
