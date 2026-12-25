@@ -2,7 +2,7 @@ import { memoryLimiter } from "./limit.js";
 import { SearchIndex, recencyBoost } from "./search.js";
 import { readHistory, readMemory, readReceipt } from "./read.js";
 import { LIMITS } from "./types.js";
-import { InputError, kindOf, linksOf, memoryId, mergeLinks, rawStrings, rec, rejectSecrets, tagsOf, text } from "./validate.js";
+import { InputError, kindOf, linksOf, memoryId, mergeLinks, rawStrings, rec, rejectSecrets, tagsOf, text, tooManyLinks } from "./validate.js";
 const RECEIPTS_KEPT = 200;
 const HARD_CAP_FACTOR = 2;
 const nowIso = (now)=>new Date(now).toISOString();
@@ -173,24 +173,29 @@ export class MemoryStore {
         const kind = kindOf(r.kind) ?? before?.kind ?? "project";
         const title = text(r.title, "title", LIMITS.title, !before) ?? before?.title ?? "";
         const body = text(r.body, "body", LIMITS.body, !before, true) ?? before?.body ?? "";
-        if (!title) throw new InputError("title must not be empty.");
-        if (!body) throw new InputError("body must not be empty.");
+        if (!title) throw new InputError("title must not be empty.", "标题不能为空");
+        if (!body) throw new InputError("body must not be empty.", "正文不能为空");
         const hook = text(r.hook, "hook", LIMITS.hook) ?? before?.hook ?? firstLine(body, LIMITS.hook);
-        rejectSecrets(title, hook, body, ...rawStrings(r.tags));
+        rejectSecrets({
+            title,
+            body,
+            hook,
+            tags: rawStrings(r.tags)
+        });
         const tags = tagsOf(r.tags) ?? before?.tags ?? [];
         const known = (to)=>{
             const t = this.memories.get(to);
             return t !== undefined && this.visible(t, o);
         };
         const explicit = linksOf(r.links);
-        for (const l of explicit ?? [])if (!known(l.to)) throw new InputError(`links: no memory ${l.to}.`);
+        for (const l of explicit ?? [])if (!known(l.to)) throw new InputError(`links: no memory ${l.to}.`, `要关联的记忆 ${l.to} 不存在`);
         const mine = (before?.links ?? []).filter((l)=>known(l.to));
         const hidden = (before?.links ?? []).filter((l)=>!known(l.to) && this.memories.has(l.to));
         const merged = [
             ...mergeLinks(explicit ?? mine, body, id).filter((l)=>known(l.to)),
             ...hidden
         ];
-        if (merged.length > LIMITS.links) throw new InputError(`${merged.length} links; the limit is ${LIMITS.links}.`);
+        if (merged.length > LIMITS.links) tooManyLinks(merged.length);
         const hadSupersedes = supersededIds(before);
         const keptActive = [];
         const links = [];
@@ -270,7 +275,9 @@ export class MemoryStore {
         const reason = text(r.reason, "reason", LIMITS.reason, true) ?? "";
         if (by.by === "agent" && before.source.by === "owner") throw new InputError("This memory was written by the owner; agents cannot archive it. Suggest it to the owner instead.");
         if (before.status === "archived") throw new InputError(`${before.id} is already archived.`);
-        rejectSecrets(reason);
+        rejectSecrets({
+            reason
+        });
         await this.rateLimit(o, by);
         const memory = {
             ...before,
@@ -291,9 +298,9 @@ export class MemoryStore {
     }
     async undo(receiptId, action) {
         const r = this.receipts.get(receiptId);
-        if (!r) throw new InputError("This change is too old to undo.");
+        if (!r) throw new InputError("This change is too old to undo.", "这次改动已经撤不回了：太早了，或者这条记忆已经被永久删除");
         const cur = this.memories.get(r.memory);
-        if (!cur) throw new InputError("The memory has been deleted.");
+        if (!cur) throw new InputError("The memory has been deleted.", "这条记忆已经被永久删除，撤不回了");
         const at = nowIso(this.now());
         const target = action === "redo" ? r.after : r.before ?? {
             ...r.after,

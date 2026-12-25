@@ -1,6 +1,6 @@
 import type { MemoryStore } from "./store.ts";
 import { KINDS, type Kind, LIMITS, type Memory, type Origin } from "./types.ts";
-import { chars, InputError, normalizeTag } from "./validate.ts";
+import { chars, InputError, normalizeTag, ownerText } from "./validate.ts";
 
 /**
  * 导入导出（adr-027 §7）：一条一个 Markdown 文件，前面是 frontmatter，跟 Claude Code 自动记忆的写法兼容：
@@ -143,9 +143,9 @@ export async function importFiles(
       // 进程里的缓存比盘上多几条，页面看着导进去了，进程一退就少了。照常抛出去，runtime 会作废缓存
       if (!(e instanceof InputError))
         throw new Error(
-          `导入到「${name}」时存不进去，已停下（前面 ${pending.length} 条已导入）：${e instanceof Error ? e.message : String(e)}`,
+          `导入到「${name}」时存不进去，已停下（前面 ${pending.length} 条已导入）：${ownerText(e)}`,
         );
-      skipped.push({ name, reason: e.message });
+      skipped.push({ name, reason: ownerText(e) });
     }
   }
   // 第二遍：正文里的 [[旧 id]] 换成新的，接上批内关联

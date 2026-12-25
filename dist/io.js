@@ -1,5 +1,5 @@
 import { KINDS, LIMITS } from "./types.js";
-import { chars, InputError, normalizeTag } from "./validate.js";
+import { chars, InputError, normalizeTag, ownerText } from "./validate.js";
 const slug = (s)=>s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "memory";
 const yamlStr = (s)=>JSON.stringify(s);
 export function exportFiles(store) {
@@ -127,10 +127,10 @@ export async function importFiles(store, files) {
                 links
             });
         } catch (e) {
-            if (!(e instanceof InputError)) throw new Error(`导入到「${name}」时存不进去，已停下（前面 ${pending.length} 条已导入）：${e instanceof Error ? e.message : String(e)}`);
+            if (!(e instanceof InputError)) throw new Error(`导入到「${name}」时存不进去，已停下（前面 ${pending.length} 条已导入）：${ownerText(e)}`);
             skipped.push({
                 name,
-                reason: e.message
+                reason: ownerText(e)
             });
         }
     }

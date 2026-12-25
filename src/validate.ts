@@ -2,14 +2,36 @@ import { KINDS, type Kind, LIMITS, type Link } from "./types.ts";
 
 /**
  * 跨进程来的参数当 unknown 逐项查（Deskmate 硬规矩 4）。超限直接回错误、说明哪一项超了多少，不截断（adr-027 §3.1）。
- * 错误信息写给 agent 看，用英文；主人看到的是卡片上的回执，不读这些。
+ * 同一批检查两边都用：agent 调工具时看英文的 message；主人在「记忆」页上保存、导入时看中文的 zh（ownerText 取）。
  */
 
-export class InputError extends Error {}
+export class InputError extends Error {
+  /** 给主人看的说法；没有就是 message 本身已经是给主人看的 */
+  readonly zh: string | undefined;
+  constructor(message: string, zh?: string) {
+    super(message);
+    this.zh = zh;
+  }
+}
 
-const fail = (msg: string): never => {
-  throw new InputError(msg);
+/** 出错时给主人看哪句话：输入不合格的用中文说法，别的错（写盘失败）原话 */
+export const ownerText = (e: unknown): string =>
+  e instanceof InputError ? (e.zh ?? e.message) : e instanceof Error ? e.message : String(e);
+
+const fail = (msg: string, zh: string): never => {
+  throw new InputError(msg, zh);
 };
+
+/** 字段在页面上叫什么 */
+const FIELD_ZH: Record<string, string> = {
+  title: "标题",
+  hook: "摘要",
+  body: "正文",
+  reason: "归档原因",
+  tags: "标签",
+  tag: "标签名",
+};
+const zhOf = (field: string) => FIELD_ZH[field] ?? field;
 
 export const rec = (v: unknown): Record<string, unknown> | undefined =>
   typeof v === "object" && v !== null && !Array.isArray(v)
@@ -38,17 +60,23 @@ export function text(
   multiline = false,
 ): string | undefined {
   if (v === undefined || v === null) {
-    if (required) fail(`${field} is required.`);
+    if (required) fail(`${field} is required.`, `${zhOf(field)}不能为空`);
     return undefined;
   }
-  if (typeof v !== "string") return fail(`${field} must be a string.`);
+  if (typeof v !== "string") return fail(`${field} must be a string.`, `${zhOf(field)}的格式不对`);
   const s = multiline ? v.replace(/\r\n?/g, "\n").replace(STRAY_CONTROL, "").trim() : v.trim();
-  if (required && !s) fail(`${field} must not be empty.`);
+  if (required && !s) fail(`${field} must not be empty.`, `${zhOf(field)}不能为空`);
   if (!multiline && LINE_BREAKING.test(s))
-    fail(`${field} must be a single line: no line breaks, tabs or control characters.`);
+    fail(
+      `${field} must be a single line: no line breaks, tabs or control characters.`,
+      `${zhOf(field)}只能写一行，不能有换行或制表符`,
+    );
   const n = chars(s);
   if (n > max)
-    fail(`${field} is ${n} characters; the limit is ${max}. Shorten it.`);
+    fail(
+      `${field} is ${n} characters; the limit is ${max}. Shorten it.`,
+      `${zhOf(field)}有 ${n} 个字，上限 ${max} 个字，请写短些`,
+    );
   return s;
 }
 
@@ -56,14 +84,14 @@ export const MEMORY_ID = /^m-[0-9a-z]{6}$/;
 
 export function memoryId(v: unknown, field = "id"): string {
   if (typeof v !== "string" || !MEMORY_ID.test(v))
-    return fail(`${field} must look like m-xxxxxx.`);
+    return fail(`${field} must look like m-xxxxxx.`, "记忆的编号不对（应该是 m- 加 6 位小写字母或数字）");
   return v;
 }
 
 export function kindOf(v: unknown): Kind | undefined {
   if (v === undefined) return undefined;
   const k = KINDS.find((x) => x === v);
-  return k ?? fail(`kind must be one of ${KINDS.join(", ")}.`);
+  return k ?? fail(`kind must be one of ${KINDS.join(", ")}.`, "种类不对");
 }
 
 /** 标签：小写、去 #、去首尾空白，只留字母、数字、汉字、- 和 _ */
@@ -78,31 +106,31 @@ export function normalizeTag(raw: string): string {
 
 export function tagsOf(v: unknown): string[] | undefined {
   if (v === undefined) return undefined;
-  if (!Array.isArray(v)) return fail("tags must be an array of strings.");
+  if (!Array.isArray(v)) return fail("tags must be an array of strings.", "标签的格式不对");
   const out: string[] = [];
   for (const t of v) {
-    if (typeof t !== "string") fail("tags must be an array of strings.");
+    if (typeof t !== "string") fail("tags must be an array of strings.", "标签的格式不对");
     const tag = normalizeTag(t as string);
     if (!tag) continue;
     if (chars(tag) > LIMITS.tag)
-      fail(`tag "${tag}" is longer than ${LIMITS.tag} characters.`);
+      fail(`tag "${tag}" is longer than ${LIMITS.tag} characters.`, `标签「${tag}」超过 ${LIMITS.tag} 个字`);
     if (!out.includes(tag)) out.push(tag);
   }
   if (out.length > LIMITS.tags)
-    fail(`${out.length} tags; the limit is ${LIMITS.tags}.`);
+    fail(`${out.length} tags; the limit is ${LIMITS.tags}.`, `标签有 ${out.length} 个，最多 ${LIMITS.tags} 个`);
   return out;
 }
 
 export function linksOf(v: unknown): Link[] | undefined {
   if (v === undefined) return undefined;
-  if (!Array.isArray(v)) return fail("links must be an array.");
+  if (!Array.isArray(v)) return fail("links must be an array.", "关联的格式不对");
   const out: Link[] = [];
   for (const l of v) {
     const r = rec(l);
     const to = memoryId(r?.to, "links[].to");
     const rel = r?.rel ?? "related";
     if (rel !== "related" && rel !== "supersedes")
-      fail('links[].rel must be "related" or "supersedes".');
+      fail('links[].rel must be "related" or "supersedes".', "关联的类型不对");
     if (!out.some((x) => x.to === to && x.rel === rel))
       out.push({ to, rel: rel as Link["rel"] });
   }
@@ -112,6 +140,11 @@ export function linksOf(v: unknown): Link[] | undefined {
 /** 正文里写的 [[m-xxxxxx]] 也算 related */
 export function bodyLinks(body: string): string[] {
   return [...body.matchAll(/\[\[(m-[0-9a-z]{6})\]\]/g)].map((m) => m[1] ?? "");
+}
+
+/** 关联太多了（两处会查：合并时、加上别的项目里看不见的那几条之后） */
+export function tooManyLinks(n: number): never {
+  return fail(`${n} links; the limit is ${LIMITS.links}.`, `关联有 ${n} 条，最多 ${LIMITS.links} 条`);
 }
 
 /** 合并显式关联和正文里的引用，去重、去掉指向自己的，查总数 */
@@ -125,7 +158,7 @@ export function mergeLinks(
     if (to !== self && !out.some((l) => l.to === to))
       out.push({ to, rel: "related" });
   if (out.length > LIMITS.links)
-    fail(`${out.length} links; the limit is ${LIMITS.links}.`);
+    tooManyLinks(out.length);
   return out;
 }
 
@@ -173,9 +206,17 @@ export function rawStrings(v: unknown): string[] {
   return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
 }
 
-export function rejectSecrets(...fields: (string | undefined)[]): void {
-  if (fields.some((f) => f && looksSecret(f)))
-    fail(
-      "This looks like it contains a secret (key, token or password). Memories must not hold secrets; ask the owner to keep it in a password manager.",
-    );
+/**
+ * 这几个字段里有像密钥的就拒，并说出是哪一项（主人在页面上保存时要知道去改哪里）。
+ * 一项可以是一段字，也可以是几段（标签的原文）。
+ */
+export function rejectSecrets(fields: Record<string, string | string[] | undefined>): void {
+  for (const [field, value] of Object.entries(fields)) {
+    const parts = value === undefined ? [] : typeof value === "string" ? [value] : value;
+    if (parts.some((p) => p && looksSecret(p)))
+      fail(
+        `The ${field} looks like it contains a secret (key, token or password). Memories must not hold secrets; ask the owner to keep it in a password manager.`,
+        `${zhOf(field)}里有一段像密钥、令牌或密码的内容。记忆里不能存这些，请放进密码管理器，这里只写它放在哪`,
+      );
+  }
 }

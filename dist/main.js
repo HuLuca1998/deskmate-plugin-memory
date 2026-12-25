@@ -3,7 +3,7 @@ import { exportFiles, importFiles } from "./io.js";
 import * as owner from "./owner.js";
 import { withStore } from "./runtime.js";
 import { runTool, TOOL_SPECS } from "./tools.js";
-import { InputError, rec } from "./validate.js";
+import { InputError, ownerText, rec } from "./validate.js";
 const changed = (ctx)=>ctx.emit("memory.changed", {}).catch(()=>{});
 const tool = (name)=>async (params, ctx)=>{
         const out = await withStore(ctx, (store)=>runTool(store, name, params, ctx.origin));
@@ -12,8 +12,14 @@ const tool = (name)=>async (params, ctx)=>{
         if (local && !("isError" in out && out.isError) && !unchanged) await changed(ctx);
         return out;
     };
+const forOwner = (e)=>e instanceof InputError ? new Error(ownerText(e)) : e;
 const page = (fn, mutating = false)=>async (params, ctx)=>{
-        const out = await withStore(ctx, (store)=>fn(store, params));
+        let out;
+        try {
+            out = await withStore(ctx, (store)=>fn(store, params));
+        } catch (e) {
+            throw forOwner(e);
+        }
         if (mutating) await changed(ctx);
         return out;
     };
@@ -33,7 +39,7 @@ export const commands = {
         try {
             await withStore(ctx, (store)=>store.undo(receipt, action));
         } catch (e) {
-            throw new Error(e instanceof InputError ? "这次改动太早了，已经撤不回" : String(e));
+            throw e instanceof InputError ? new Error(ownerText(e)) : e;
         }
         await changed(ctx);
         return "ok";

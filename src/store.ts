@@ -24,6 +24,7 @@ import {
   rejectSecrets,
   tagsOf,
   text,
+  tooManyLinks,
 } from "./validate.ts";
 
 /**
@@ -296,14 +297,15 @@ export class MemoryStore {
     const title = text(r.title, "title", LIMITS.title, !before) ?? before?.title ?? "";
     const body = text(r.body, "body", LIMITS.body, !before, true) ?? before?.body ?? "";
     // 更新时给了空白的标题、正文不能把原来的清空（"" ?? x 取的是 ""）
-    if (!title) throw new InputError("title must not be empty.");
-    if (!body) throw new InputError("body must not be empty.");
+    if (!title) throw new InputError("title must not be empty.", "标题不能为空");
+    if (!body) throw new InputError("body must not be empty.", "正文不能为空");
     const hook =
       text(r.hook, "hook", LIMITS.hook) ??
       before?.hook ??
       firstLine(body, LIMITS.hook);
     // 标签的原文也查：存的时候会转小写，AWS 的访问密钥 ID 正好 20 位，转回大写就是原样
-    rejectSecrets(title, hook, body, ...rawStrings(r.tags));
+    // 正文排在摘要前面查：摘要没给时取的是正文第一行，先报「摘要」主人会找不到是哪儿
+    rejectSecrets({ title, body, hook, tags: rawStrings(r.tags) });
     const tags = tagsOf(r.tags) ?? before?.tags ?? [];
     const known = (to: string) => {
       const t = this.memories.get(to);
@@ -311,15 +313,14 @@ export class MemoryStore {
     };
     const explicit = linksOf(r.links);
     for (const l of explicit ?? [])
-      if (!known(l.to)) throw new InputError(`links: no memory ${l.to}.`);
+      if (!known(l.to)) throw new InputError(`links: no memory ${l.to}.`, `要关联的记忆 ${l.to} 不存在`);
     // 原有的关联里，这个来处看不见的（别的项目的对话加的）原样留着：agent 没见过它们，谈不上要删；
     // 以前统一按当前来处过滤，在 A 项目里改一下非项目记忆的摘要，它指向 B 项目的关联就没了
     const mine = (before?.links ?? []).filter((l) => known(l.to));
     const hidden = (before?.links ?? []).filter((l) => !known(l.to) && this.memories.has(l.to));
     // 正文里 [[id]] 指向不存在的（比如导入时还没建的）不算关联，不报错
     const merged = [...mergeLinks(explicit ?? mine, body, id).filter((l) => known(l.to)), ...hidden];
-    if (merged.length > LIMITS.links)
-      throw new InputError(`${merged.length} links; the limit is ${LIMITS.links}.`);
+    if (merged.length > LIMITS.links) tooManyLinks(merged.length);
     // agent 不能归档主人写的，「取代」不是绕过去的路：这样的关联存成 related，并在结果里告诉 agent 旧的还活着
     // （原来是悄悄跳过，agent 得到「Saved」以为换掉了，页面上新的那条还挂着「取代」）
     const hadSupersedes = supersededIds(before);
@@ -402,7 +403,7 @@ export class MemoryStore {
     if (before.status === "archived")
       throw new InputError(`${before.id} is already archived.`);
     // 归档原因原样存、原样显示给主人，同样不能带密钥
-    rejectSecrets(reason);
+    rejectSecrets({ reason });
     await this.rateLimit(o, by);
     const memory: Memory = {
       ...before,
@@ -421,9 +422,14 @@ export class MemoryStore {
   /** 撤回回到 before（新建的就归档），恢复回到 after；都作为新的一版写入，历史里都在 */
   async undo(receiptId: string, action: "undo" | "redo"): Promise<Memory> {
     const r = this.receipts.get(receiptId);
-    if (!r) throw new InputError("This change is too old to undo.");
+    // 回执只留最近 200 张；永久删除一条记忆时它的回执也一起删了——两种情况这里都是「找不到」
+    if (!r)
+      throw new InputError(
+        "This change is too old to undo.",
+        "这次改动已经撤不回了：太早了，或者这条记忆已经被永久删除",
+      );
     const cur = this.memories.get(r.memory);
-    if (!cur) throw new InputError("The memory has been deleted.");
+    if (!cur) throw new InputError("The memory has been deleted.", "这条记忆已经被永久删除，撤不回了");
     const at = nowIso(this.now());
     const target =
       action === "redo"

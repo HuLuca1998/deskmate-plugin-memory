@@ -5,7 +5,7 @@ import { type HostPort, withStore } from "./runtime.ts";
 import type { MemoryStore } from "./store.ts";
 import { runTool, TOOL_SPECS } from "./tools.ts";
 import type { Origin } from "./types.ts";
-import { InputError, rec } from "./validate.ts";
+import { InputError, ownerText, rec } from "./validate.ts";
 
 /**
  * 记忆插件的命令（插件接口 3.0，adr-034；记忆本身见 adr-027）。没有常驻进程：有调用宿主才起进程跑一条命令。
@@ -37,11 +37,22 @@ const tool =
     return out;
   };
 
+/**
+ * 抛给主人看的错：页面把命令抛的那句话原样显示。输入不合格的换成中文说法
+ * （同一批检查 agent 那边看的是英文），别的错原样抛。
+ */
+const forOwner = (e: unknown): unknown => (e instanceof InputError ? new Error(ownerText(e)) : e);
+
 /** 页面调的方法：直接回结果或抛错（页面把错误原话显示出来）；写成功了推 changed */
 const page =
   (fn: (store: MemoryStore, params: unknown) => unknown, mutating = false): Command =>
   async (params, ctx) => {
-    const out = await withStore(ctx, (store) => fn(store, params));
+    let out: unknown;
+    try {
+      out = await withStore(ctx, (store) => fn(store, params));
+    } catch (e) {
+      throw forOwner(e);
+    }
     if (mutating) await changed(ctx);
     return out;
   };
@@ -63,7 +74,7 @@ export const commands: Record<string, Command> = {
     try {
       await withStore(ctx, (store) => store.undo(receipt, action));
     } catch (e) {
-      throw new Error(e instanceof InputError ? "这次改动太早了，已经撤不回" : String(e));
+      throw e instanceof InputError ? new Error(ownerText(e)) : e;
     }
     await changed(ctx);
     return "ok";
