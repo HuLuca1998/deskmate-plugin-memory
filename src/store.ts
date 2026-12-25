@@ -401,7 +401,8 @@ export class MemoryStore {
     if (!before && by.by === "agent") this.capacity(scope);
     // 限流放在都查过、真要写之前：不合格的调用不占名额
     await this.rateLimit(o, by);
-    const duplicates = before ? [] : this.similar(memory, o);
+    // 疑似重复只给 agent 列（主人在页面上新建、导入用不着）：它要建检索索引、搜一遍，一批导入几千个文件时省掉
+    const duplicates = before || by.by === "owner" ? [] : this.similar(memory, o);
     await this.put(memory, before ?? null, by);
     const superseded = await this.supersede(memory, before ?? null, o, by);
     const receipt = await this.receipt(memory.id, before ? "update" : "create", before ?? null, memory, by, superseded);

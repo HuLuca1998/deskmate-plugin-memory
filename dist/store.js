@@ -270,7 +270,7 @@ export class MemoryStore {
         };
         if (!before && by.by === "agent") this.capacity(scope);
         await this.rateLimit(o, by);
-        const duplicates = before ? [] : this.similar(memory, o);
+        const duplicates = before || by.by === "owner" ? [] : this.similar(memory, o);
         await this.put(memory, before ?? null, by);
         const superseded = await this.supersede(memory, before ?? null, o, by);
         const receipt = await this.receipt(memory.id, before ? "update" : "create", before ?? null, memory, by, superseded);

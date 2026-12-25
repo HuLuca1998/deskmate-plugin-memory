@@ -1,6 +1,8 @@
 import { KINDS, LIMITS } from "./types.js";
-import { chars, InputError, normalizeTag, ownerText } from "./validate.js";
-const slug = (s)=>s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "memory";
+import { InputError, normalizeTag, ownerText, text } from "./validate.js";
+const slug = (s)=>[
+        ...s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "")
+    ].slice(0, 48).join("") || "memory";
 const yamlStr = (s)=>JSON.stringify(s);
 export function exportFiles(store) {
     const used = new Set();
@@ -34,12 +36,37 @@ export function exportFiles(store) {
     }
     return files;
 }
+const MAX_FILE_CHARS = 64_000;
+const MAX_LINE_CHARS = 4000;
+const MAX_FILES = 2000;
+function splitList(inner) {
+    const out = [];
+    let cur = "";
+    let quoted = false;
+    let escaped = false;
+    for (const ch of inner){
+        if (quoted) {
+            cur += ch;
+            if (escaped) escaped = false;
+            else if (ch === "\\") escaped = true;
+            else if (ch === '"') quoted = false;
+        } else if (ch === ",") {
+            out.push(cur);
+            cur = "";
+        } else {
+            if (ch === '"') quoted = true;
+            cur += ch;
+        }
+    }
+    out.push(cur);
+    return out;
+}
 function value(raw) {
     const v = raw.trim();
     if (v.startsWith("[") && v.endsWith("]")) {
         const inner = v.slice(1, -1).trim();
         if (!inner) return [];
-        return inner.split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/).map((x)=>{
+        return splitList(inner).map((x)=>{
             const s = x.trim();
             return s.startsWith('"') ? safeJson(s) : s;
         });
@@ -55,35 +82,60 @@ function safeJson(s) {
     }
 }
 export function parseFile(content) {
-    const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(content);
+    const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(content.replace(/^\uFEFF/, "").trimStart());
     if (!m) return undefined;
     const fields = {};
+    const raw = {};
     for (const line of (m[1] ?? "").split(/\r?\n/)){
+        if (line.length > MAX_LINE_CHARS) continue;
         const kv = /^(\s*)([A-Za-z_]+):\s?(.*)$/.exec(line);
         if (!kv || kv[3] === undefined) continue;
         if (kv[2] === "metadata" && !kv[3]) continue;
         fields[kv[2] ?? ""] = value(kv[3]);
+        raw[kv[2] ?? ""] = kv[3].trim();
     }
     return {
         fields,
+        raw,
         body: (m[2] ?? "").trim()
     };
 }
 const clip = (s, n)=>[
         ...s.replace(/[\p{Cc}\u2028\u2029]+/gu, " ").trim()
     ].slice(0, n).join("");
+const sameKey = (scope, title, body)=>`${scope}\n${title}\n${body.replace(/\[\[m-[0-9a-z]{6}\]\]/g, "[[m]]")}`;
+const keyOf = (m)=>sameKey(m.scope.type === "project" ? `p:${m.scope.project}` : "g", m.title, m.body);
 export async function importFiles(store, files) {
-    if (!Array.isArray(files) || files.length > 2000) throw new InputError("文件不对");
+    if (!Array.isArray(files) || files.length > MAX_FILES) throw new InputError("文件不对");
     const skipped = [];
     const idMap = new Map();
     const pending = [];
+    const have = new Map();
+    for (const m of store.memories.values())have.set(keyOf(m), m.id);
+    let autoloadOff = 0;
+    let shareOff = 0;
+    const now = Date.parse(store.nowIso());
     for (const f of files){
         const name = typeof f?.name === "string" ? f.name.slice(0, 200) : "?";
-        const parsed = typeof f?.content === "string" && f.content.length < 64_000 ? parseFile(f.content) : undefined;
+        if (typeof f?.content !== "string") {
+            skipped.push({
+                name,
+                reason: "文件内容读不出来"
+            });
+            continue;
+        }
+        if (f.content.length >= MAX_FILE_CHARS) {
+            skipped.push({
+                name,
+                reason: `文件太大（超过 ${MAX_FILE_CHARS} 字）`
+            });
+            continue;
+        }
+        const parsed = parseFile(f.content);
         if (!parsed) {
             skipped.push({
                 name,
-                reason: "没有 frontmatter"
+                reason: "没有 frontmatter（开头要有用 --- 包起来的那一段）"
             });
             continue;
         }
@@ -92,9 +144,16 @@ export async function importFiles(store, files) {
             return typeof v === "string" ? v : undefined;
         };
         const kind = KINDS.find((k)=>k === g("type")) ?? "reference";
-        const title = clip(g("name") ?? name.replace(/\.md$/, ""), LIMITS.title);
-        const project = g("project");
-        const projectName = g("projectName");
+        const title = clip(g("name") ?? parsed.raw.name ?? name.replace(/\.(md|markdown)$/i, ""), LIMITS.title);
+        const project = g("project")?.slice(0, 200);
+        const projectName = g("projectName")?.slice(0, 200);
+        if (g("scope") === "project" && !project) {
+            skipped.push({
+                name,
+                reason: "写的是项目记忆，但没有读到项目号"
+            });
+            continue;
+        }
         const o = g("scope") === "project" && project ? {
             audience: "owner",
             project,
@@ -107,23 +166,50 @@ export async function importFiles(store, files) {
         const tags = Array.isArray(parsed.fields.tags) ? [
             ...new Set(parsed.fields.tags.map(normalizeTag).filter(Boolean))
         ].slice(0, LIMITS.tags) : [];
+        const oldId = g("id");
         try {
-            if (chars(parsed.body) > LIMITS.body) throw new InputError(`正文超过 ${LIMITS.body} 字`);
+            const body = text(parsed.body || title, "body", LIMITS.body, false, true) ?? "";
+            const dup = have.get(sameKey(o.project ? `p:${o.project}` : "g", title, body));
+            if (dup) {
+                if (oldId) idMap.set(oldId, dup);
+                skipped.push({
+                    name,
+                    reason: `已经有了（和 ${dup} 一样）`
+                });
+                continue;
+            }
             const { memory } = await store.save({
                 kind,
                 title,
-                hook: clip(g("description") ?? "", LIMITS.hook) || undefined,
-                body: parsed.body || title,
+                hook: clip(g("description") ?? parsed.raw.description ?? "", LIMITS.hook) || undefined,
+                body,
                 tags,
                 scope: o.project ? "project" : "general"
             }, o, {
                 by: "owner"
             });
-            const oldId = g("id");
-            if (oldId) idMap.set(oldId, memory.id);
+            const fix = {};
+            if (g("status") === "archived") {
+                fix.status = "archived";
+                fix.archivedReason = "archived on import";
+            }
+            if (g("share") === "private" && memory.share === "peer") fix.share = "private";
+            if (g("share") === "peer" && memory.share === "private") shareOff++;
+            if (g("autoload") === "true") autoloadOff++;
+            const created = Date.parse(g("createdAt") ?? "");
+            if (Number.isFinite(created) && created <= now) fix.createdAt = new Date(created).toISOString();
+            const saved = Object.keys(fix).length ? {
+                ...memory,
+                ...fix
+            } : memory;
+            if (saved !== memory) await store.put(saved, null, {
+                by: "owner"
+            });
+            have.set(keyOf(saved), saved.id);
+            if (oldId) idMap.set(oldId, saved.id);
             const links = Array.isArray(parsed.fields.links) ? parsed.fields.links : [];
             pending.push({
-                memory,
+                memory: saved,
                 links
             });
         } catch (e) {
@@ -160,8 +246,14 @@ export async function importFiles(store, files) {
             by: "owner"
         });
     }
+    const notes = [];
+    if (autoloadOff) notes.push(`${autoloadOff} 条原来设了开场带入，导入后没开，要用的话请重新打开`);
+    if (shareOff) notes.push(`${shareOff} 条非项目记忆原来可对外，导入后是仅自己可用`);
     return {
         imported: pending.length,
-        skipped
+        skipped,
+        ...notes.length ? {
+            notes
+        } : {}
     };
 }

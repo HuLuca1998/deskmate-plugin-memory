@@ -46,7 +46,7 @@ test("导入结果里的跳过原因也是中文", async () => {
   ]);
   assert.equal(r.imported, 1);
   assert.match(r.skipped[0]?.reason ?? "", /^正文里有一段像密钥/);
-  assert.match(r.skipped[1]?.reason ?? "", /^正文超过 1500 字/);
+  assert.match(r.skipped[1]?.reason ?? "", /^正文有 1501 个字，上限 1500 个字/);
 });
 
 test("撤回失败的话是中文、说清两种可能；回执对着的记忆已经没了的单说", async () => {

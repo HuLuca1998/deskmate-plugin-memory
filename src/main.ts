@@ -57,10 +57,10 @@ const page =
     return out;
   };
 
-/** 这条命令真写了东西没有：内容没变、版本对不上没写、标签改名一条没改的，不推 changed */
+/** 这条命令真写了东西没有：内容没变、版本对不上没写、标签改名一条没改、导入一条没进的，不推 changed */
 function wrote(out: unknown): boolean {
   const r = rec(out);
-  return !(r?.unchanged === true || r?.conflict === true || r?.changed === 0);
+  return !(r?.unchanged === true || r?.conflict === true || r?.changed === 0 || r?.imported === 0);
 }
 
 const noArgs = (what: string, params: unknown) => {

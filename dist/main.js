@@ -25,7 +25,7 @@ const page = (fn, mutating = false)=>async (params, ctx)=>{
     };
 function wrote(out) {
     const r = rec(out);
-    return !(r?.unchanged === true || r?.conflict === true || r?.changed === 0);
+    return !(r?.unchanged === true || r?.conflict === true || r?.changed === 0 || r?.imported === 0);
 }
 const noArgs = (what, params)=>{
     if (params != null) throw new InputError(`${what}不接受参数`);

@@ -291,7 +291,12 @@ test("页面命令：每个方法直接返回结果或抛错，成功写入才�
   const { files } = await h.page("export") as { files: { name: string; content: string }[] };
   assert.equal(files.length, 1);
   assert.match(files[0]?.content ?? "", /初版/);
-  assert.deepEqual(await h.page("import", { files }), { imported: 1, skipped: [] });
+  // 原样导回原来的库：已经有了，不多出一份，也不推 changed
+  const again = (await h.page("import", { files })) as { imported: number; skipped: { reason: string }[] };
+  assert.equal(again.imported, 0);
+  assert.match(again.skipped[0]?.reason ?? "", /已经有了/);
+  const other = files.map((f) => ({ ...f, content: f.content.replaceAll("初版", "另一份") }));
+  assert.deepEqual(await h.page("import", { files: other }), { imported: 1, skipped: [] });
   assert.equal((await h.page("setStatus", { id, status: "archived" }) as { memory: { status: string } }).memory.status, "archived");
   assert.deepEqual(await h.page("remove", { id }), { removed: id });
   assert.equal(h.changes(), 7);
