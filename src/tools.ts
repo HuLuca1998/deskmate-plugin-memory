@@ -27,6 +27,12 @@ const out = (structured: Record<string, unknown>, line: string): ToolOut => ({
   structuredContent: structured,
 });
 
+/** 按字符截（一个 emoji 不切成半个） */
+const clip = (s: string, n: number) => {
+  const cs = [...s];
+  return cs.length > n ? cs.slice(0, n).join("") : s;
+};
+
 const scopeLabel = (m: Memory) =>
   m.scope.type === "general"
     ? "非项目"
@@ -47,7 +53,7 @@ export function receiptView(r: ReceiptRecord): Record<string, unknown> {
     ["正文", (m) => m.body],
     ["标签", (m) => m.tags.join(", ")],
     ["种类", (m) => m.kind],
-    ["关联", (m) => m.links.map((l) => `${l.rel} ${l.to}`).join(", ")],
+    ["关联", (m) => m.links.map((l) => `${l.rel === "supersedes" ? "取代" : "相关"} ${l.to}`).join(", ")],
     ["状态", (m) => (m.status === "archived" ? `已归档（${m.archivedReason ?? ""}）` : "活跃")],
   ];
   const changes: { label: string; before?: string; after?: string }[] = [];
@@ -63,14 +69,20 @@ export function receiptView(r: ReceiptRecord): Record<string, unknown> {
       ...(after ? { after } : {}),
     });
   }
+  // agent 顺带做了、但不在上面那几个字段里的两件事，主人要在卡片上看得到，不能靠 agent 自觉转述
+  const extra: typeof changes = [];
+  if (b?.autoload === true && a.autoload === false)
+    extra.push({ label: "开场带入", before: "开", after: "关（内容改过了，要你看过再打开）" });
+  if (r.superseded?.length)
+    extra.push({ label: "同时归档", after: r.superseded.map((s) => `「${s.title}」（${s.id}）`).join("、") });
   return {
     kind: "receipt",
-    summary: title.slice(0, 80),
+    summary: clip(title, 80),
     receipt: {
       id: r.id,
-      title: title.slice(0, 120),
+      title: clip(title, 120),
       scope: scopeLabel(a),
-      changes: changes.slice(0, 12),
+      changes: [...changes.slice(0, 12 - extra.length), ...extra],
       undo: true,
     },
   };
@@ -90,6 +102,13 @@ function saved(res: SaveResult, verb: string): ToolOut {
     line += ` Possible duplicates: ${res.duplicates
       .map((d) => `${d.id} "${d.title}"`)
       .join(", ")}. Decide whether to merge them (update one, archive the other with rel "supersedes").`;
+  }
+  if (res.superseded.length) structured.archived = res.superseded.map((x) => x.id);
+  if (res.keptActive.length) {
+    structured.stillActive = res.keptActive.map((x) => x.id);
+    line += ` Not superseded: ${res.keptActive
+      .map((d) => `${d.id} "${d.title}"`)
+      .join(", ")} was written by the owner and stays active; the link was saved as "related". If it should be retired, suggest archiving it to the owner.`;
   }
   if (res.autoloadOff) {
     structured.autoload = false;

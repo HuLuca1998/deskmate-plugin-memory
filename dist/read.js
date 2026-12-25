@@ -109,12 +109,24 @@ export function readReceipt(v, fallback) {
     if (!after || r.memory !== after.id) return undefined;
     const before = r.before == null ? null : readMemory(r.before, fallback);
     if (before === undefined || before && before.id !== after.id) return undefined;
+    const superseded = Array.isArray(r.superseded) ? r.superseded.flatMap((x)=>{
+        const s = rec(x);
+        return s && typeof s.id === "string" && MEMORY_ID.test(s.id) ? [
+            {
+                id: s.id,
+                title: typeof s.title === "string" ? s.title : s.id
+            }
+        ] : [];
+    }) : undefined;
     return {
         id: r.id,
         memory: after.id,
         action: r.action,
         before,
         after,
-        at: isoOr(r.at, after.updatedAt)
+        at: isoOr(r.at, after.updatedAt),
+        ...superseded ? {
+            superseded
+        } : {}
     };
 }

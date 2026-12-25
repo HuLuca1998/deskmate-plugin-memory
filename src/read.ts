@@ -1,4 +1,4 @@
-import { KINDS, LIMITS, type Link, type Memory, type ReceiptRecord, type Scope, type Source, type Version } from "./types.ts";
+import { KINDS, LIMITS, type Link, type Memory, type MemoryRef, type ReceiptRecord, type Scope, type Source, type Version } from "./types.ts";
 import { MEMORY_ID, rec } from "./validate.ts";
 
 /**
@@ -113,5 +113,22 @@ export function readReceipt(v: unknown, fallback: string): ReceiptRecord | undef
   if (!after || r.memory !== after.id) return undefined;
   const before = r.before == null ? null : readMemory(r.before, fallback);
   if (before === undefined || (before && before.id !== after.id)) return undefined;
-  return { id: r.id, memory: after.id, action: r.action, before, after, at: isoOr(r.at, after.updatedAt) };
+  // 取代名单：老回执没有这一项（留着 undefined，撤回时按当时的取代关联认）；有的话每项都要是一个 id
+  const superseded = Array.isArray(r.superseded)
+    ? r.superseded.flatMap((x): MemoryRef[] => {
+        const s = rec(x);
+        return s && typeof s.id === "string" && MEMORY_ID.test(s.id)
+          ? [{ id: s.id, title: typeof s.title === "string" ? s.title : s.id }]
+          : [];
+      })
+    : undefined;
+  return {
+    id: r.id,
+    memory: after.id,
+    action: r.action,
+    before,
+    after,
+    at: isoOr(r.at, after.updatedAt),
+    ...(superseded ? { superseded } : {}),
+  };
 }

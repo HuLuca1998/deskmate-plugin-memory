@@ -13,6 +13,12 @@ const out = (structured, line)=>({
         ],
         structuredContent: structured
     });
+const clip = (s, n)=>{
+    const cs = [
+        ...s
+    ];
+    return cs.length > n ? cs.slice(0, n).join("") : s;
+};
 const scopeLabel = (m)=>m.scope.type === "general" ? "非项目" : m.scope.name ? `项目 ${m.scope.name}` : "本项目";
 export function receiptView(r) {
     const a = r.after;
@@ -42,7 +48,7 @@ export function receiptView(r) {
         ],
         [
             "关联",
-            (m)=>m.links.map((l)=>`${l.rel} ${l.to}`).join(", ")
+            (m)=>m.links.map((l)=>`${l.rel === "supersedes" ? "取代" : "相关"} ${l.to}`).join(", ")
         ],
         [
             "状态",
@@ -66,14 +72,27 @@ export function receiptView(r) {
             } : {}
         });
     }
+    const extra = [];
+    if (b?.autoload === true && a.autoload === false) extra.push({
+        label: "开场带入",
+        before: "开",
+        after: "关（内容改过了，要你看过再打开）"
+    });
+    if (r.superseded?.length) extra.push({
+        label: "同时归档",
+        after: r.superseded.map((s)=>`「${s.title}」（${s.id}）`).join("、")
+    });
     return {
         kind: "receipt",
-        summary: title.slice(0, 80),
+        summary: clip(title, 80),
         receipt: {
             id: r.id,
-            title: title.slice(0, 120),
+            title: clip(title, 120),
             scope: scopeLabel(a),
-            changes: changes.slice(0, 12),
+            changes: [
+                ...changes.slice(0, 12 - extra.length),
+                ...extra
+            ],
             undo: true
         }
     };
@@ -90,6 +109,11 @@ function saved(res, verb) {
     if (res.duplicates.length) {
         structured.possibleDuplicates = res.duplicates;
         line += ` Possible duplicates: ${res.duplicates.map((d)=>`${d.id} "${d.title}"`).join(", ")}. Decide whether to merge them (update one, archive the other with rel "supersedes").`;
+    }
+    if (res.superseded.length) structured.archived = res.superseded.map((x)=>x.id);
+    if (res.keptActive.length) {
+        structured.stillActive = res.keptActive.map((x)=>x.id);
+        line += ` Not superseded: ${res.keptActive.map((d)=>`${d.id} "${d.title}"`).join(", ")} was written by the owner and stays active; the link was saved as "related". If it should be retired, suggest archiving it to the owner.`;
     }
     if (res.autoloadOff) {
         structured.autoload = false;

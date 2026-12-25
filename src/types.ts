@@ -79,6 +79,12 @@ export interface Version {
   memory: Memory;
 }
 
+/** 指着一条记忆：id 和当时的标题（给主人看的地方用） */
+export interface MemoryRef {
+  id: string;
+  title: string;
+}
+
 /** 一张回执：撤回回到 before，恢复回到 after；before 为空是新建的 */
 export interface ReceiptRecord {
   id: string;
@@ -87,6 +93,8 @@ export interface ReceiptRecord {
   before: Memory | null;
   after: Memory;
   at: string;
+  /** 这次改动新加的「取代」归档了谁：撤回时一起回来，恢复时再归档回去。0.3.3 以前的回执没有这一项 */
+  superseded?: MemoryRef[];
 }
 
 /** 来处：哪个对话、哪个项目在问；没有项目（命令行挂载）只看得到非项目的 */

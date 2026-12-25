@@ -180,7 +180,23 @@ export class MemoryStore {
         };
         const explicit = linksOf(r.links);
         for (const l of explicit ?? [])if (!known(l.to)) throw new InputError(`links: no memory ${l.to}.`);
-        const links = mergeLinks(explicit ?? before?.links ?? [], body, id).filter((l)=>known(l.to));
+        const merged = mergeLinks(explicit ?? before?.links ?? [], body, id).filter((l)=>known(l.to));
+        const hadSupersedes = supersededIds(before);
+        const keptActive = [];
+        const links = [];
+        for (const l of merged){
+            const t = this.memories.get(l.to);
+            const demote = l.rel === "supersedes" && by.by === "agent" && t?.source.by === "owner" && !hadSupersedes.has(l.to);
+            if (demote && t) keptActive.push({
+                id: t.id,
+                title: t.title
+            });
+            const next = demote ? {
+                to: l.to,
+                rel: "related"
+            } : l;
+            if (!links.some((x)=>x.to === next.to && x.rel === next.rel)) links.push(next);
+        }
         const scope = this.scopeFor(r.scope, kind, o, before);
         const at = nowIso(this.now());
         const autoloadOff = before !== undefined && before.autoload && by.by === "agent";
@@ -216,12 +232,14 @@ export class MemoryStore {
         };
         const duplicates = before ? [] : this.similar(memory, o);
         await this.put(memory, before ?? null, by);
-        await this.supersede(memory, o, by);
-        const receipt = await this.receipt(memory.id, before ? "update" : "create", before ?? null, memory, by);
+        const superseded = await this.supersede(memory, before ?? null, o, by);
+        const receipt = await this.receipt(memory.id, before ? "update" : "create", before ?? null, memory, by, superseded);
         return {
             memory,
             receipt,
             duplicates,
+            superseded,
+            keptActive,
             ...autoloadOff ? {
                 autoloadOff: true
             } : {}
@@ -246,7 +264,9 @@ export class MemoryStore {
         return {
             memory,
             receipt,
-            duplicates: []
+            duplicates: [],
+            superseded: [],
+            keptActive: []
         };
     }
     async undo(receiptId, action) {
@@ -260,10 +280,12 @@ export class MemoryStore {
             status: "archived",
             archivedReason: "undone by owner"
         };
+        const turnedOff = r.before?.autoload === true && r.after.autoload === false;
         const next = {
             ...target,
-            autoload: action === "undo" && r.before?.autoload === true && r.after.autoload === false && cur.autoload === false ? true : cur.autoload,
+            autoload: turnedOff ? action === "undo" : cur.autoload,
             share: cur.share,
+            scope: cur.scope,
             rev: cur.rev + 1,
             updatedAt: at,
             useCount: cur.useCount,
@@ -275,10 +297,11 @@ export class MemoryStore {
         await this.put(next, cur, {
             by: "owner"
         });
-        if (r.action === "create") for (const old of [
-            ...this.memories.values()
-        ]){
-            const reason = `superseded by ${r.memory}`;
+        const reason = `superseded by ${r.memory}`;
+        const ids = r.superseded?.map((x)=>x.id) ?? (r.action === "create" ? r.after.links.filter((l)=>l.rel === "supersedes").map((l)=>l.to) : []);
+        for (const id of ids){
+            const old = this.memories.get(id);
+            if (!old) continue;
             if (action === "undo" && old.status === "archived" && old.archivedReason === reason) {
                 const back = {
                     ...old,
@@ -290,7 +313,7 @@ export class MemoryStore {
                 await this.put(back, old, {
                     by: "owner"
                 });
-            } else if (action === "redo" && old.status === "active" && r.after.links.some((l)=>l.rel === "supersedes" && l.to === old.id) && old.source.by !== "owner") await this.put({
+            } else if (action === "redo" && old.status === "active" && old.source.by !== "owner") await this.put({
                 ...old,
                 status: "archived",
                 archivedReason: reason,
@@ -336,12 +359,14 @@ export class MemoryStore {
     versions(id) {
         return this.history.get(id) ?? [];
     }
-    async supersede(m, o, by) {
+    async supersede(m, before, o, by) {
+        const had = supersededIds(before ?? undefined);
+        const done = [];
         for (const l of m.links){
-            if (l.rel !== "supersedes") continue;
+            if (l.rel !== "supersedes" || had.has(l.to)) continue;
             const old = this.memories.get(l.to);
-            if (!old || old.status === "archived" || !this.visible(old, o)) continue;
-            if (by.by === "agent" && old.source.by === "owner") continue;
+            if (!old || old.status === "archived") continue;
+            if (by.by === "agent" && (!this.visible(old, o) || old.source.by === "owner")) continue;
             await this.put({
                 ...old,
                 status: "archived",
@@ -349,9 +374,14 @@ export class MemoryStore {
                 rev: old.rev + 1,
                 updatedAt: m.updatedAt
             }, old, by);
+            done.push({
+                id: old.id,
+                title: old.title
+            });
         }
+        return done;
     }
-    async receipt(memory, action, before, after, by) {
+    async receipt(memory, action, before, after, by, superseded = []) {
         const id = `r${this.now().toString(36)}${Math.floor(this.random() * 1e6).toString(36)}`;
         const r = {
             id,
@@ -359,7 +389,8 @@ export class MemoryStore {
             action,
             before,
             after,
-            at: nowIso(this.now())
+            at: nowIso(this.now()),
+            superseded
         };
         if (by?.by === "owner") return r;
         this.receipts.set(id, r);
@@ -427,6 +458,9 @@ export function indexLine(m) {
             archived: m.archivedReason ?? true
         } : {}
     };
+}
+function supersededIds(m) {
+    return new Set((m?.links ?? []).filter((l)=>l.rel === "supersedes").map((l)=>l.to));
 }
 function firstLine(body, max) {
     const line = body.split("\n").find((l)=>l.trim()) ?? "";

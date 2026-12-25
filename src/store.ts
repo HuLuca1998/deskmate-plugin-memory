@@ -4,7 +4,9 @@ import { readHistory, readMemory, readReceipt } from "./read.ts";
 import {
   type Kind,
   LIMITS,
+  type Link,
   type Memory,
+  type MemoryRef,
   type Origin,
   type ReceiptRecord,
   type Scope,
@@ -42,6 +44,10 @@ export interface SaveResult {
   duplicates: { id: string; title: string }[];
   /** 这次改动顺带把「开场带入」关了（agent 改了一条带入的记忆） */
   autoloadOff?: true;
+  /** 这次新加的「取代」归档了谁 */
+  superseded: MemoryRef[];
+  /** agent 想取代、但那条是主人写的：没归档，关联存成了 related */
+  keptActive: MemoryRef[];
 }
 
 const RECEIPTS_KEPT = 200;
@@ -290,9 +296,22 @@ export class MemoryStore {
     for (const l of explicit ?? [])
       if (!known(l.to)) throw new InputError(`links: no memory ${l.to}.`);
     // 正文里 [[id]] 指向不存在的（比如导入时还没建的）不算关联，不报错
-    const links = mergeLinks(explicit ?? before?.links ?? [], body, id).filter(
+    const merged = mergeLinks(explicit ?? before?.links ?? [], body, id).filter(
       (l) => known(l.to),
     );
+    // agent 不能归档主人写的，「取代」不是绕过去的路：这样的关联存成 related，并在结果里告诉 agent 旧的还活着
+    // （原来是悄悄跳过，agent 得到「Saved」以为换掉了，页面上新的那条还挂着「取代」）
+    const hadSupersedes = supersededIds(before);
+    const keptActive: MemoryRef[] = [];
+    const links: Link[] = [];
+    for (const l of merged) {
+      const t = this.memories.get(l.to);
+      const demote =
+        l.rel === "supersedes" && by.by === "agent" && t?.source.by === "owner" && !hadSupersedes.has(l.to);
+      if (demote && t) keptActive.push({ id: t.id, title: t.title });
+      const next: Link = demote ? { to: l.to, rel: "related" } : l;
+      if (!links.some((x) => x.to === next.to && x.rel === next.rel)) links.push(next);
+    }
     const scope = this.scopeFor(r.scope, kind, o, before);
     const at = nowIso(this.now());
     // 设了「开场带入」的记忆会原样进每个对话的开头：agent 改了它的内容，带入就关掉，等主人看过再重开，
@@ -332,9 +351,16 @@ export class MemoryStore {
         };
     const duplicates = before ? [] : this.similar(memory, o);
     await this.put(memory, before ?? null, by);
-    await this.supersede(memory, o, by);
-    const receipt = await this.receipt(memory.id, before ? "update" : "create", before ?? null, memory, by);
-    return { memory, receipt, duplicates, ...(autoloadOff ? { autoloadOff: true as const } : {}) };
+    const superseded = await this.supersede(memory, before ?? null, o, by);
+    const receipt = await this.receipt(memory.id, before ? "update" : "create", before ?? null, memory, by, superseded);
+    return {
+      memory,
+      receipt,
+      duplicates,
+      superseded,
+      keptActive,
+      ...(autoloadOff ? { autoloadOff: true as const } : {}),
+    };
   }
 
   /** memory_archive：agent 只能归档 agent 写的 */
@@ -358,7 +384,7 @@ export class MemoryStore {
     };
     await this.put(memory, before, by);
     const receipt = await this.receipt(memory.id, "archive", before, memory);
-    return { memory, receipt, duplicates: [] };
+    return { memory, receipt, duplicates: [], superseded: [], keptActive: [] };
   }
 
   // ---- 主人撤回、恢复（经内核的回执按钮） ----
@@ -378,14 +404,15 @@ export class MemoryStore {
             status: "archived" as const,
             archivedReason: "undone by owner",
           });
+    // 带入开关平时不跟着撤回走（那是主人单独开关的）；只有这张回执自己把它关了的那次：
+    // 撤回时一起开回来，恢复时照样再关上（恢复的是 agent 的内容，要主人看过才带）
+    const turnedOff = r.before?.autoload === true && r.after.autoload === false;
     const next: Memory = {
       ...target,
-      // 带入开关平时不跟着撤回走（那是主人单独开关的）；只有这张回执自己把它关了的那次，撤回时一起开回来
-      autoload:
-        action === "undo" && r.before?.autoload === true && r.after.autoload === false && cur.autoload === false
-          ? true
-          : cur.autoload,
+      autoload: turnedOff ? action === "undo" : cur.autoload,
       share: cur.share,
+      // 范围也是主人的事：主人后来挪过范围，撤回一段文字的改动不该把它挪回去
+      scope: cur.scope,
       rev: cur.rev + 1,
       updatedAt: at,
       useCount: cur.useCount,
@@ -393,26 +420,26 @@ export class MemoryStore {
     };
     if (next.status === "active") delete next.archivedReason;
     await this.put(next, cur, { by: "owner" });
-    // 撤回的是「新建」：被它取代而归档的旧记忆一起回来，不然新旧两条都没了；恢复时再照样归档回去
-    if (r.action === "create")
-      for (const old of [...this.memories.values()]) {
-        const reason = `superseded by ${r.memory}`;
-        if (action === "undo" && old.status === "archived" && old.archivedReason === reason) {
-          const back: Memory = { ...old, status: "active", rev: old.rev + 1, updatedAt: at };
-          delete back.archivedReason;
-          await this.put(back, old, { by: "owner" });
-        } else if (
-          action === "redo" &&
-          old.status === "active" &&
-          r.after.links.some((l) => l.rel === "supersedes" && l.to === old.id) &&
-          old.source.by !== "owner"
-        )
-          await this.put(
-            { ...old, status: "archived", archivedReason: reason, rev: old.rev + 1, updatedAt: at },
-            old,
-            { by: "owner" },
-          );
-      }
+    // 这张回执取代归档了谁，撤回时一起回来（不然新旧两条都没了），恢复时再照样归档回去。
+    // 名单记在回执上；0.3.3 以前的回执没有这一项，只有「新建」的按它当时的取代关联认
+    const reason = `superseded by ${r.memory}`;
+    const ids =
+      r.superseded?.map((x) => x.id) ??
+      (r.action === "create" ? r.after.links.filter((l) => l.rel === "supersedes").map((l) => l.to) : []);
+    for (const id of ids) {
+      const old = this.memories.get(id);
+      if (!old) continue;
+      if (action === "undo" && old.status === "archived" && old.archivedReason === reason) {
+        const back: Memory = { ...old, status: "active", rev: old.rev + 1, updatedAt: at };
+        delete back.archivedReason;
+        await this.put(back, old, { by: "owner" });
+      } else if (action === "redo" && old.status === "active" && old.source.by !== "owner")
+        await this.put(
+          { ...old, status: "archived", archivedReason: reason, rev: old.rev + 1, updatedAt: at },
+          old,
+          { by: "owner" },
+        );
+    }
     return next;
   }
 
@@ -451,14 +478,20 @@ export class MemoryStore {
     return this.history.get(id) ?? [];
   }
 
-  /** 新的取代旧的：旧的自动归档 */
-  private async supersede(m: Memory, o: Origin, by: Source): Promise<void> {
+  /**
+   * 新的取代旧的：旧的自动归档，回这次归档了谁。只管这次新加的取代关联——每次保存都把所有的重跑一遍的话，
+   * 主人恢复过的旧记忆，agent 再改一下新的（哪怕只改摘要）就又被归档回去。
+   * agent 只能取代自己看得见的、不是主人写的；主人在页面上设的不受这两条限制。
+   */
+  async supersede(m: Memory, before: Memory | null, o: Origin, by: Source): Promise<MemoryRef[]> {
+    const had = supersededIds(before ?? undefined);
+    const done: MemoryRef[] = [];
     for (const l of m.links) {
-      if (l.rel !== "supersedes") continue;
+      if (l.rel !== "supersedes" || had.has(l.to)) continue;
       const old = this.memories.get(l.to);
-      if (!old || old.status === "archived" || !this.visible(old, o)) continue;
+      if (!old || old.status === "archived") continue;
       // 和 memory_archive 同一条规矩：agent 不能归档主人写的，「取代」不是绕过去的路
-      if (by.by === "agent" && old.source.by === "owner") continue;
+      if (by.by === "agent" && (!this.visible(old, o) || old.source.by === "owner")) continue;
       await this.put(
         {
           ...old,
@@ -470,7 +503,9 @@ export class MemoryStore {
         old,
         by,
       );
+      done.push({ id: old.id, title: old.title });
     }
+    return done;
   }
 
   private async receipt(
@@ -479,9 +514,10 @@ export class MemoryStore {
     before: Memory | null,
     after: Memory,
     by?: Source,
+    superseded: MemoryRef[] = [],
   ): Promise<ReceiptRecord> {
     const id = `r${this.now().toString(36)}${Math.floor(this.random() * 1e6).toString(36)}`;
-    const r: ReceiptRecord = { id, memory, action, before, after, at: nowIso(this.now()) };
+    const r: ReceiptRecord = { id, memory, action, before, after, at: nowIso(this.now()), superseded };
     // 回执是给主人撤回 agent 的改动用的，只留 200 张：主人自己在页面上新建、导入的不占名额（导入一批就把 agent 的全挤掉了）
     if (by?.by === "owner") return r;
     this.receipts.set(id, r);
@@ -554,6 +590,11 @@ export function indexLine(m: Memory) {
     updatedAt: m.updatedAt,
     ...(m.status === "archived" ? { archived: m.archivedReason ?? true } : {}),
   };
+}
+
+/** 这条记忆上已有的取代关联指向谁 */
+function supersededIds(m: Memory | undefined): Set<string> {
+  return new Set((m?.links ?? []).filter((l) => l.rel === "supersedes").map((l) => l.to));
 }
 
 function firstLine(body: string, max: number): string {
