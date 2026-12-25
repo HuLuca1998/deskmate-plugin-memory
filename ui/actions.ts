@@ -408,15 +408,18 @@ export function createActions(deps: ActionDeps) {
     if (!client || state.modal?.kind !== "renameTag") return;
     const to = normalizeTag(rawNew);
     const from = state.modal.from;
-    if (!to) {
-      toast("标签名不能为空", "warn");
+    // 不合格的、没改成的：弹窗留着，填的新名字不丢
+    if (!to) return toast("标签名不能为空", "warn");
+    if (charCount(to) > state.limits.tag) return toast(`标签名最多 ${state.limits.tag} 个字`, "warn");
+    if (to === from) {
+      state.modal = null;
+      renderModal();
       return;
     }
-    state.modal = null;
-    renderModal();
-    if (to === from) return;
     try {
       const res = await client.renameTag(from, to);
+      state.modal = null;
+      renderModal();
       if (state.filter.tags.includes(from)) {
         state.filter.tags = [...new Set(state.filter.tags.map((t) => (t === from ? to : t)))];
       }

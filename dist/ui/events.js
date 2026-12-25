@@ -1,5 +1,5 @@
 import { ICONS } from "./icons.js";
-import { charCount, computeOrganizeNotice, defaultFilter, parseSearchQuery, removeQueryTag } from "./logic.js";
+import { charCount, computeOrganizeNotice, defaultFilter, isComposingKey, listNavIndex, parseSearchQuery, removeQueryTag, trapIndex } from "./logic.js";
 function isEditableTarget(el) {
     if (!(el instanceof HTMLElement)) return false;
     const tag = el.tagName;
@@ -94,6 +94,7 @@ export function bindAppEvents(deps) {
         const target = ev.target;
         if (!target) return;
         if (target.dataset.closeModal === "1" && target.classList.contains("modal-backdrop")) {
+            if (target.dataset.keepOnBackdrop === "1") return;
             state.modal = null;
             renderModal();
             return;
@@ -189,9 +190,11 @@ export function bindAppEvents(deps) {
             return;
         }
         if (btn.dataset.renameTag) {
+            const from = btn.dataset.renameTag;
             state.modal = {
                 kind: "renameTag",
-                from: btn.dataset.renameTag
+                from,
+                count: state.items.filter((x)=>x.tags.includes(from)).length
             };
             renderModal();
             return;
@@ -361,6 +364,21 @@ export function bindAppEvents(deps) {
     });
     appEl.addEventListener("keydown", (ev)=>{
         const target = ev.target;
+        if ((target?.id === "tag-input" || target?.id === "rename-tag-input") && isComposingKey(ev)) return;
+        if (target?.classList.contains("mem-row") && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
+            const rows = [
+                ...appEl.querySelectorAll(".mem-row")
+            ];
+            const next = listNavIndex(ev.key, rows.indexOf(target), rows.length);
+            if (next >= 0) {
+                ev.preventDefault();
+                rows[next]?.focus();
+                rows[next]?.scrollIntoView({
+                    block: "nearest"
+                });
+                return;
+            }
+        }
         if (target?.id === "tag-input" && (ev.key === "Enter" || ev.key === "," || ev.key === "，")) {
             ev.preventDefault();
             if (!state.draft) return;
@@ -380,6 +398,26 @@ export function bindAppEvents(deps) {
         });
     });
     window.addEventListener("keydown", (ev)=>{
+        if (state.modal) {
+            if (ev.key === "Escape") {
+                ev.preventDefault();
+                state.modal = null;
+                renderModal();
+            } else if (ev.key === "Tab") {
+                const items = [
+                    ...document.querySelectorAll(".modal-card button:not([disabled]), .modal-card input:not([disabled]), .modal-card [tabindex]:not([tabindex='-1'])")
+                ];
+                const next = trapIndex(items.length, items.indexOf(document.activeElement), ev.shiftKey);
+                if (next >= 0) {
+                    ev.preventDefault();
+                    items[next]?.focus();
+                }
+            } else if ((ev.metaKey || ev.ctrlKey) && [
+                "f",
+                "s"
+            ].includes(ev.key.toLowerCase())) ev.preventDefault();
+            return;
+        }
         if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "f") {
             ev.preventDefault();
             focusSearch();
@@ -391,12 +429,6 @@ export function bindAppEvents(deps) {
             return;
         }
         if (ev.key === "Escape") {
-            if (state.modal) {
-                ev.preventDefault();
-                state.modal = null;
-                renderModal();
-                return;
-            }
             const active = document.activeElement;
             if (active?.id === "project-filter-input" && state.projectQuery) {
                 ev.preventDefault();

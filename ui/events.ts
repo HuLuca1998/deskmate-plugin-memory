@@ -7,8 +7,11 @@ import {
   charCount,
   computeOrganizeNotice,
   defaultFilter,
+  isComposingKey,
+  listNavIndex,
   parseSearchQuery,
   removeQueryTag,
+  trapIndex,
 } from "./logic.ts";
 import type { AppState } from "./state.ts";
 import type { Kind, LinkRel, SourceFilter, StatusFilter } from "./types.ts";
@@ -148,6 +151,8 @@ export function bindAppEvents(deps: EventDeps): void {
     if (!target) return;
 
     if (target.dataset.closeModal === "1" && target.classList.contains("modal-backdrop")) {
+      // 改名的弹窗点遮罩不关：一不小心点到外面，填的新名字就没了
+      if (target.dataset.keepOnBackdrop === "1") return;
       state.modal = null;
       renderModal();
       return;
@@ -240,7 +245,8 @@ export function bindAppEvents(deps: EventDeps): void {
       return;
     }
     if (btn.dataset.renameTag) {
-      state.modal = { kind: "renameTag", from: btn.dataset.renameTag };
+      const from = btn.dataset.renameTag;
+      state.modal = { kind: "renameTag", from, count: state.items.filter((x) => x.tags.includes(from)).length };
       renderModal();
       return;
     }
@@ -401,6 +407,19 @@ export function bindAppEvents(deps: EventDeps): void {
 
   appEl.addEventListener("keydown", (ev) => {
     const target = ev.target as HTMLInputElement | null;
+    // 输入法还在组字（中文输入法里用回车确认拼音上屏）：这次回车、逗号不是「提交」
+    if ((target?.id === "tag-input" || target?.id === "rename-tag-input") && isComposingKey(ev)) return;
+    // 列表里上下方向键、Home、End 换行（焦点走，回车或空格才打开那一条）
+    if (target?.classList.contains("mem-row") && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
+      const rows = [...appEl.querySelectorAll<HTMLElement>(".mem-row")];
+      const next = listNavIndex(ev.key, rows.indexOf(target), rows.length);
+      if (next >= 0) {
+        ev.preventDefault();
+        rows[next]?.focus();
+        rows[next]?.scrollIntoView({ block: "nearest" });
+        return;
+      }
+    }
     if (target?.id === "tag-input" && (ev.key === "Enter" || ev.key === "," || ev.key === "，")) {
       ev.preventDefault();
       if (!state.draft) return;
@@ -422,6 +441,26 @@ export function bindAppEvents(deps: EventDeps): void {
   });
 
   window.addEventListener("keydown", (ev) => {
+    // 弹窗开着：Tab 圈在弹窗里，快捷键只认 Esc（不然 ⌘S 会把弹窗背后的草稿存了）
+    if (state.modal) {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        state.modal = null;
+        renderModal();
+      } else if (ev.key === "Tab") {
+        const items = [
+          ...document.querySelectorAll<HTMLElement>(
+            ".modal-card button:not([disabled]), .modal-card input:not([disabled]), .modal-card [tabindex]:not([tabindex='-1'])",
+          ),
+        ];
+        const next = trapIndex(items.length, items.indexOf(document.activeElement as HTMLElement), ev.shiftKey);
+        if (next >= 0) {
+          ev.preventDefault();
+          items[next]?.focus();
+        }
+      } else if ((ev.metaKey || ev.ctrlKey) && ["f", "s"].includes(ev.key.toLowerCase())) ev.preventDefault();
+      return;
+    }
     if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "f") {
       ev.preventDefault();
       focusSearch();
@@ -433,12 +472,6 @@ export function bindAppEvents(deps: EventDeps): void {
       return;
     }
     if (ev.key === "Escape") {
-      if (state.modal) {
-        ev.preventDefault();
-        state.modal = null;
-        renderModal();
-        return;
-      }
       const active = document.activeElement as HTMLInputElement | null;
       if (active?.id === "project-filter-input" && state.projectQuery) {
         ev.preventDefault();

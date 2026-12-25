@@ -25,6 +25,13 @@ function applyTheme(theme) {
         if (k.startsWith("--")) root.style.setProperty(k, v);
     }
 }
+const TOASTS_KEPT = 4;
+const TOAST_MS = {
+    info: 3200,
+    ok: 3200,
+    warn: 6000,
+    danger: 8000
+};
 function toast(msg, level = "info") {
     const root = document.getElementById("toast-root");
     if (!root) return;
@@ -32,12 +39,13 @@ function toast(msg, level = "info") {
     el.className = `toast ${level}`;
     el.textContent = msg;
     root.appendChild(el);
+    while(root.childElementCount > TOASTS_KEPT)root.firstElementChild?.remove();
     setTimeout(()=>{
         el.style.opacity = "0";
         el.style.transform = "translateY(6px)";
         el.style.transition = "opacity 140ms ease-in, transform 140ms ease-in";
         setTimeout(()=>el.remove(), 160);
-    }, 3200);
+    }, TOAST_MS[level]);
 }
 function syncShellAttrs() {
     const parsed = parseSearchQuery(state.query);
@@ -82,6 +90,7 @@ function renderSidebarAndList() {
     syncShellAttrs();
     const activeEl = document.activeElement;
     const keepFocusId = activeEl && (activeEl.id === "project-filter-input" || activeEl.id === "tag-filter-input") ? activeEl.id : null;
+    const keepRowId = activeEl?.classList.contains("mem-row") ? activeEl.dataset.selectId ?? null : null;
     const selStart = keepFocusId ? activeEl?.selectionStart ?? null : null;
     const selEnd = keepFocusId ? activeEl?.selectionEnd ?? null : null;
     const filtersSlot = slot("filters");
@@ -128,6 +137,14 @@ function renderSidebarAndList() {
             loading: state.listLoading,
             error: state.listError
         });
+        if (keepRowId) {
+            const row = [
+                ...itemsSlot.querySelectorAll(".mem-row")
+            ].find((r)=>r.dataset.selectId === keepRowId);
+            row?.focus({
+                preventScroll: true
+            });
+        }
     }
 }
 function renderProjectsSlotOnly() {
@@ -167,25 +184,49 @@ function renderDetail() {
         budget: state.budget
     });
 }
+let modalReturn = null;
+function restoreModalFocus() {
+    const back = modalReturn;
+    modalReturn = null;
+    if (!back) return;
+    const el = document.contains(back.el) ? back.el : back.id ? document.getElementById(back.id) : back.rowId ? [
+        ...appEl.querySelectorAll(".mem-row")
+    ].find((r)=>r.dataset.selectId === back.rowId) ?? null : null;
+    el?.focus({
+        preventScroll: true
+    });
+}
 function renderModal() {
     const root = document.getElementById("modal-root");
     if (!root) return;
+    const wasOpen = root.childElementCount > 0;
     if (!state.modal) {
         root.innerHTML = "";
+        if (wasOpen) restoreModalFocus();
         return;
+    }
+    if (!wasOpen) {
+        const el = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
+        modalReturn = el ? {
+            el,
+            id: el.id,
+            rowId: el.dataset.selectId
+        } : null;
     }
     if (state.modal.kind === "delete") {
         root.innerHTML = renderDeleteModal(state.modal.title);
     } else if (state.modal.kind === "discard") {
         root.innerHTML = renderDiscardModal(state.modal.title);
     } else if (state.modal.kind === "renameTag") {
-        root.innerHTML = renderRenameTagModal(state.modal.from);
-        const input = document.getElementById("rename-tag-input");
-        input?.focus();
-        input?.select();
+        root.innerHTML = renderRenameTagModal(state.modal.from, state.modal.count, state.limits.tag);
     } else {
         root.innerHTML = renderImportResultModal(state.modal.imported, state.modal.skipped, state.modal.notes);
     }
+    const input = root.querySelector("#rename-tag-input");
+    if (input) {
+        input.focus();
+        input.select();
+    } else root.querySelector(".modal-card [data-close-modal]")?.focus();
 }
 function startCreate() {
     state.record = null;

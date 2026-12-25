@@ -5,7 +5,9 @@ import { detailEffect, importRefusal, mergeChangedIds } from "./logic.ts";
 import { readBundle, readChanged, readDetail, readHits, readImport, readLimits, readList, readPatch } from "./read.ts";
 import { MemoryClient } from "./rpc.ts";
 import { createInitialState, createNewDraft, draftChanges, draftFromRecord, hasUnsavedWork } from "./state.ts";
-import { addTags, defaultFilter } from "./logic.ts";
+import { addTags, defaultFilter, isComposingKey, listNavIndex, trapIndex } from "./logic.ts";
+import { renderDiscardModal, renderImportResultModal, renderRenameTagModal } from "./render-detail.ts";
+import { renderListItems } from "./render-list.ts";
 import { readRecord } from "./read.ts";
 import { DEFAULT_LIMITS } from "./types.ts";
 
@@ -400,4 +402,77 @@ test("放弃修改连关联一起还原；带入开关还没回来时再点不�
   p.actions.addDraftTags(`新标签 ${"y".repeat(25)}`);
   assert.deepEqual(p.state.draft?.tags, ["a", "新标签"]);
   assert.equal(p.toasts.at(-1), `标签「${"y".repeat(25)}」超过 24 个字，没加上`);
+});
+
+// ---- 键盘、输入法、弹窗 ----
+
+test("输入法还在组字时的回车不算提交：isComposing 或 keyCode 229 任一个都算", () => {
+  assert.equal(isComposingKey({ isComposing: true, keyCode: 13 }), true);
+  assert.equal(isComposingKey({ isComposing: false, keyCode: 229 }), true, "组字结束那一下 Chromium 给的是 229");
+  assert.equal(isComposingKey({ isComposing: false, keyCode: 13 }), false);
+  assert.equal(isComposingKey({}), false);
+});
+
+test("弹窗里 Tab 转圈、列表里方向键换行", () => {
+  assert.deepEqual([trapIndex(3, 0, false), trapIndex(3, 2, false), trapIndex(3, 0, true)], [1, 0, 2]);
+  assert.deepEqual([trapIndex(3, -1, false), trapIndex(3, -1, true)], [0, 2], "焦点在弹窗外：拉进第一个 / 最后一个");
+  assert.equal(trapIndex(0, -1, false), -1);
+  assert.deepEqual(
+    ["ArrowDown", "ArrowUp", "Home", "End", "Enter", "a"].map((k) => listNavIndex(k, 1, 4)),
+    [2, 0, 0, 3, -1, -1],
+  );
+  assert.deepEqual([listNavIndex("ArrowDown", 3, 4), listNavIndex("ArrowUp", 0, 4)], [3, 0], "到头不绕回去");
+  assert.equal(listNavIndex("ArrowDown", 0, 0), -1);
+});
+
+test("列表只有一行在 Tab 顺序里：选中的那行；选中的不在眼前的列表里就是第一行", () => {
+  const items = readList(listOf(item("m-aaaaaa"), item("m-bbbbbb"), item("m-cccccc"))).items;
+  const html = (selectedId: string | null) =>
+    renderListItems({ items, totalCount: 3, selectedId, filter: defaultFilter(), query: "", loading: false, error: null });
+  const stops = (h: string) => [...h.matchAll(/tabindex="(-?\d)" data-select-id="(m-[a-z]+)"/g)].filter((m) => m[1] === "0").map((m) => m[2]);
+  assert.deepEqual(stops(html("m-bbbbbb")), ["m-bbbbbb"]);
+  assert.deepEqual(stops(html(null)), ["m-aaaaaa"]);
+  assert.deepEqual(stops(html("m-zzzzzz")), ["m-aaaaaa"]);
+  assert.equal((html("m-bbbbbb").match(/tabindex="-1"/g) ?? []).length, 2);
+});
+
+test("让主人拍板后果的弹窗按钮写字：标签改名说清改多少条、撤不回；放弃修改、导入结果同样", () => {
+  const rename = renderRenameTagModal('旧"名', 7, 24);
+  assert.match(rename, />取消<\/button>/);
+  assert.match(rename, /id="confirm-rename-tag-btn">改名或合并<\/button>/);
+  assert.match(rename, /<strong class="num">7<\/strong> 条记忆（含已归档的）都会改，改完撤不回/);
+  assert.doesNotMatch(rename, /icon-btn/, "没有只有图标的按钮");
+  assert.match(rename, /data-keep-on-backdrop="1"/, "点遮罩不关，填的字不丢");
+  assert.match(rename, /value="旧&quot;名"/);
+  const discard = renderDiscardModal("<b>标题</b>");
+  assert.match(discard, />继续编辑<\/button>[\s\S]*id="confirm-discard-btn">放弃修改<\/button>/);
+  assert.match(discard, /&lt;b&gt;标题&lt;\/b&gt;/);
+  const done = renderImportResultModal(2, [], ["1 条原来设了开场带入，导入后没开，要用的话请重新打开"]);
+  assert.match(done, />知道了<\/button>/);
+  assert.match(done, /要用的话请重新打开/);
+  assert.doesNotMatch(done, /icon-btn|modal-list/);
+});
+
+test("标签改名没成：弹窗留着、填的名字不丢；成了才关", async () => {
+  let fail = true;
+  const p = page((m) => {
+    if (m === "memory.renameTag") {
+      if (fail) throw new Error("标签「x」超过 24 个字");
+      return { changed: 3 };
+    }
+    return m === "memory.list" ? listOf(item("m-aaaaaa", { tags: ["old"] })) : {};
+  });
+  p.state.modal = { kind: "renameTag", from: "old", count: 1 };
+  await p.actions.confirmRenameTag("y".repeat(25));
+  assert.equal(p.state.modal?.kind, "renameTag", "超长：当场说，不关");
+  assert.equal(p.toasts.at(-1), "标签名最多 24 个字");
+  await p.actions.confirmRenameTag("  ");
+  assert.equal(p.state.modal?.kind, "renameTag");
+  await p.actions.confirmRenameTag("new");
+  assert.equal(p.state.modal?.kind, "renameTag", "后台没改成：不关");
+  assert.equal(p.toasts.at(-1), "标签「x」超过 24 个字");
+  fail = false;
+  await p.actions.confirmRenameTag("new");
+  assert.equal(p.state.modal, null);
+  assert.equal(p.toasts.at(-1), "已更新 3 条记忆的标签");
 });

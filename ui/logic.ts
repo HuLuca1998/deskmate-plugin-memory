@@ -496,3 +496,28 @@ export function detailEffect(
   if (ids !== null && !ids.includes(view.selectedId)) return "none";
   return view.dirty ? "stale" : "reload";
 }
+
+/**
+ * 这次按键是不是输入法在用（中文输入法里用回车确认拼音上屏）：是的话不能当成「提交」。
+ * isComposing 在大多数情况下够用；Chromium 下组字结束那一下的 keydown 有时 isComposing 已经是 false，keyCode 仍是 229。
+ */
+export function isComposingKey(ev: { isComposing?: boolean; keyCode?: number }): boolean {
+  return ev.isComposing === true || ev.keyCode === 229;
+}
+
+/** 弹窗里按 Tab：焦点在弹窗里的几个控件之间转圈，不走到背后的页面去。current 是 -1（焦点在弹窗外）时进第一个 / 最后一个 */
+export function trapIndex(count: number, current: number, backwards: boolean): number {
+  if (count <= 0) return -1;
+  if (current < 0) return backwards ? count - 1 : 0;
+  return (current + (backwards ? -1 : 1) + count) % count;
+}
+
+/** 列表里按方向键、Home、End 该到第几行；不是这几个键回 -1 */
+export function listNavIndex(key: string, current: number, count: number): number {
+  if (count <= 0) return -1;
+  if (key === "Home") return 0;
+  if (key === "End") return count - 1;
+  if (key === "ArrowDown") return Math.min(count - 1, current + 1);
+  if (key === "ArrowUp") return Math.max(0, current < 0 ? 0 : current - 1);
+  return -1;
+}

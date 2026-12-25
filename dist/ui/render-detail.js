@@ -316,16 +316,16 @@ export function renderDiscardModal(title) {
     </div>
   `;
 }
-export function renderRenameTagModal(from) {
+export function renderRenameTagModal(from, count, maxLen) {
     return `
-    <div class="modal-backdrop" data-close-modal="1">
+    <div class="modal-backdrop" data-close-modal="1" data-keep-on-backdrop="1">
       <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="rename-modal-title">
         <h3 id="rename-modal-title" class="modal-title">重命名或合并标签</h3>
-        <p class="modal-desc">把 <strong>#${esc(from)}</strong> 改为新名字；如果目标标签已经存在，会自动合并。</p>
-        <input id="rename-tag-input" class="text-input" type="text" value="${esc(from)}" placeholder="输入新标签名" autofocus />
+        <p class="modal-desc">把 <strong>#${esc(from)}</strong> 改成新名字；新名字已经有的话，两个标签合成一个。用到它的 <strong class="num">${count}</strong> 条记忆（含已归档的）都会改，改完撤不回。</p>
+        <input id="rename-tag-input" class="text-input" type="text" value="${esc(from)}" maxlength="${maxLen * 2}" placeholder="输入新标签名" aria-label="新标签名" />
         <div class="modal-footer">
-          <button type="button" class="icon-btn md" data-close-modal="1" title="取消" aria-label="取消">${ICONS.close}</button>
-          <button type="button" class="icon-btn md primary" id="confirm-rename-tag-btn" title="确认修改" aria-label="确认修改">${ICONS.save}</button>
+          <button type="button" class="text-btn" data-close-modal="1">取消</button>
+          <button type="button" class="text-btn primary" id="confirm-rename-tag-btn">改名或合并</button>
         </div>
       </div>
     </div>

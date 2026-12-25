@@ -27,7 +27,7 @@ export function renderShell() {
       </div>
       <div data-slot="list-subbar"></div>
       <div data-slot="list-notice"></div>
-      <div class="list-scroll" data-slot="list-items" role="listbox" aria-label="记忆条目"></div>
+      <div class="list-scroll" data-slot="list-items" role="listbox" aria-label="记忆条目（上下方向键换行，回车打开）"></div>
     </section>
 
     <main class="col-detail" data-slot="detail-pane" aria-label="记忆详情"></main>
@@ -330,6 +330,7 @@ export function renderListItems(input) {
       </div>
     `;
     }
+    const tabStop = items.some((x)=>x.id === selectedId) ? selectedId : items[0]?.id;
     return items.map((item)=>{
         const selected = item.id === selectedId;
         const visibleTags = item.tags.slice(0, 3);
@@ -342,7 +343,7 @@ export function renderListItems(input) {
         const hookHtml = item.hook ? highlightText(item.hook, parsed.text) : "";
         const projLabel = item.scope === "project" && item.project ? projectDisplayName(item.project, item.projectName) : "";
         return `
-        <button type="button" class="mem-row ${selected ? "selected" : ""}" role="option" aria-selected="${selected}" data-select-id="${esc(item.id)}">
+        <button type="button" class="mem-row ${selected ? "selected" : ""}" role="option" aria-selected="${selected}" tabindex="${item.id === tabStop ? 0 : -1}" data-select-id="${esc(item.id)}">
           <div class="mem-row-top">
             <span class="mem-row-title">${titleHtml}</span>
             <span class="mem-row-flags">

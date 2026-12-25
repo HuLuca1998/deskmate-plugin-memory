@@ -315,6 +315,17 @@ textarea:focus-visible {
   color: var(--primary-foreground);
 }
 
+.text-btn.primary {
+  background: var(--primary);
+  border-color: transparent;
+  color: var(--primary-foreground);
+}
+
+.text-btn.primary:hover:not(:disabled) {
+  opacity: 0.9;
+  background: var(--primary);
+}
+
 .text-btn:hover:not(:disabled) {
   background: var(--accent);
 }

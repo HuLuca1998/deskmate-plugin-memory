@@ -407,3 +407,19 @@ export function detailEffect(ids, view) {
     if (ids !== null && !ids.includes(view.selectedId)) return "none";
     return view.dirty ? "stale" : "reload";
 }
+export function isComposingKey(ev) {
+    return ev.isComposing === true || ev.keyCode === 229;
+}
+export function trapIndex(count, current, backwards) {
+    if (count <= 0) return -1;
+    if (current < 0) return backwards ? count - 1 : 0;
+    return (current + (backwards ? -1 : 1) + count) % count;
+}
+export function listNavIndex(key, current, count) {
+    if (count <= 0) return -1;
+    if (key === "Home") return 0;
+    if (key === "End") return count - 1;
+    if (key === "ArrowDown") return Math.min(count - 1, current + 1);
+    if (key === "ArrowUp") return Math.max(0, current < 0 ? 0 : current - 1);
+    return -1;
+}

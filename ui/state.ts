@@ -40,7 +40,7 @@ export interface DraftMemory {
 export type ModalState =
   | { kind: "delete"; id: string; title: string }
   | { kind: "discard"; title: string }
-  | { kind: "renameTag"; from: string }
+  | { kind: "renameTag"; from: string; count: number }
   | { kind: "importResult"; imported: number; skipped: { name: string; reason: string }[]; notes: string[] }
   | null;
 

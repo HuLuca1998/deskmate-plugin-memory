@@ -58,6 +58,10 @@ function applyTheme(theme: HostTheme | undefined): void {
   }
 }
 
+/** 同时最多留几条提示；报错、警告多留一会儿（一句话 3 秒读不完，尤其是连着出的时候） */
+const TOASTS_KEPT = 4;
+const TOAST_MS = { info: 3200, ok: 3200, warn: 6000, danger: 8000 } as const;
+
 function toast(msg: string, level: "info" | "ok" | "warn" | "danger" = "info"): void {
   const root = document.getElementById("toast-root");
   if (!root) return;
@@ -65,12 +69,13 @@ function toast(msg: string, level: "info" | "ok" | "warn" | "danger" = "info"): 
   el.className = `toast ${level}`;
   el.textContent = msg;
   root.appendChild(el);
+  while (root.childElementCount > TOASTS_KEPT) root.firstElementChild?.remove();
   setTimeout(() => {
     el.style.opacity = "0";
     el.style.transform = "translateY(6px)";
     el.style.transition = "opacity 140ms ease-in, transform 140ms ease-in";
     setTimeout(() => el.remove(), 160);
-  }, 3200);
+  }, TOAST_MS[level]);
 }
 
 function syncShellAttrs(): void {
@@ -114,6 +119,8 @@ function renderSidebarAndList(): void {
     activeEl && (activeEl.id === "project-filter-input" || activeEl.id === "tag-filter-input")
       ? activeEl.id
       : null;
+  // 焦点在列表的某一行上：重画以后还给同一条（不然键盘点开一条，焦点就掉回页面开头）
+  const keepRowId = activeEl?.classList.contains("mem-row") ? (activeEl.dataset.selectId ?? null) : null;
   const selStart = keepFocusId ? activeEl?.selectionStart ?? null : null;
   const selEnd = keepFocusId ? activeEl?.selectionEnd ?? null : null;
 
@@ -167,6 +174,10 @@ function renderSidebarAndList(): void {
       loading: state.listLoading,
       error: state.listError,
     });
+    if (keepRowId) {
+      const row = [...itemsSlot.querySelectorAll<HTMLElement>(".mem-row")].find((r) => r.dataset.selectId === keepRowId);
+      row?.focus({ preventScroll: true });
+    }
   }
 }
 
@@ -216,25 +227,51 @@ function renderDetail(): void {
   });
 }
 
+/** 弹窗打开前焦点在哪：关掉以后还回去（那个元素可能被重画过，按 id / 列表行的 id 再找一次） */
+let modalReturn: { el: HTMLElement; id: string; rowId: string | undefined } | null = null;
+
+function restoreModalFocus(): void {
+  const back = modalReturn;
+  modalReturn = null;
+  if (!back) return;
+  const el = document.contains(back.el)
+    ? back.el
+    : back.id
+      ? document.getElementById(back.id)
+      : back.rowId
+        ? ([...appEl.querySelectorAll<HTMLElement>(".mem-row")].find((r) => r.dataset.selectId === back.rowId) ?? null)
+        : null;
+  el?.focus({ preventScroll: true });
+}
+
 function renderModal(): void {
   const root = document.getElementById("modal-root");
   if (!root) return;
+  const wasOpen = root.childElementCount > 0;
   if (!state.modal) {
     root.innerHTML = "";
+    if (wasOpen) restoreModalFocus();
     return;
+  }
+  if (!wasOpen) {
+    const el = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
+    modalReturn = el ? { el, id: el.id, rowId: el.dataset.selectId } : null;
   }
   if (state.modal.kind === "delete") {
     root.innerHTML = renderDeleteModal(state.modal.title);
   } else if (state.modal.kind === "discard") {
     root.innerHTML = renderDiscardModal(state.modal.title);
   } else if (state.modal.kind === "renameTag") {
-    root.innerHTML = renderRenameTagModal(state.modal.from);
-    const input = document.getElementById("rename-tag-input") as HTMLInputElement | null;
-    input?.focus();
-    input?.select();
+    root.innerHTML = renderRenameTagModal(state.modal.from, state.modal.count, state.limits.tag);
   } else {
     root.innerHTML = renderImportResultModal(state.modal.imported, state.modal.skipped, state.modal.notes);
   }
+  // 焦点进弹窗：改名的落在输入框，别的落在不会出事的那个按钮上（取消、继续编辑、知道了）
+  const input = root.querySelector<HTMLInputElement>("#rename-tag-input");
+  if (input) {
+    input.focus();
+    input.select();
+  } else root.querySelector<HTMLElement>(".modal-card [data-close-modal]")?.focus();
 }
 
 function startCreate(): void {
