@@ -167,7 +167,8 @@ export const TOOL_SPECS = [
                 limit: {
                     type: "integer",
                     minimum: 1,
-                    maximum: LIMITS.searchLimit
+                    maximum: LIMITS.searchLimit,
+                    description: "Default 10."
                 }
             }
         },
@@ -213,22 +214,23 @@ export const TOOL_SPECS = [
                     type: "string",
                     enum: [
                         ...KINDS
-                    ]
+                    ],
+                    description: "Default project."
                 },
                 title: {
                     type: "string",
                     maxLength: LIMITS.title,
-                    description: "A short name, not a sentence."
+                    description: "A short name on one line, not a sentence. Required when creating."
                 },
                 hook: {
                     type: "string",
                     maxLength: LIMITS.hook,
-                    description: "One line: when this memory is useful."
+                    description: "One line: when this memory is useful. Default: the first line of body."
                 },
                 body: {
                     type: "string",
                     maxLength: LIMITS.body,
-                    description: "Markdown. [[m-xxxxxx]] links another memory."
+                    description: "Markdown. [[m-xxxxxx]] links another memory. Required when creating."
                 },
                 tags: {
                     type: "array",

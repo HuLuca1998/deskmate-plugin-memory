@@ -145,7 +145,7 @@ export const TOOL_SPECS: ToolSpec[] = [
         tags: { type: "array", items: { type: "string" }, description: "All of these tags." },
         kind: { type: "string", enum: [...KINDS] },
         scope: { type: "string", enum: ["project", "general", "both"], description: "Default both." },
-        limit: { type: "integer", minimum: 1, maximum: LIMITS.searchLimit },
+        limit: { type: "integer", minimum: 1, maximum: LIMITS.searchLimit, description: "Default 10." },
       },
     },
     effect: "read",
@@ -173,10 +173,22 @@ export const TOOL_SPECS: ToolSpec[] = [
       properties: {
         id: { type: "string", description: "Omit to create; give it to update." },
         rev: { type: "integer", description: "The rev you read; required with id." },
-        kind: { type: "string", enum: [...KINDS] },
-        title: { type: "string", maxLength: LIMITS.title, description: "A short name, not a sentence." },
-        hook: { type: "string", maxLength: LIMITS.hook, description: "One line: when this memory is useful." },
-        body: { type: "string", maxLength: LIMITS.body, description: "Markdown. [[m-xxxxxx]] links another memory." },
+        kind: { type: "string", enum: [...KINDS], description: "Default project." },
+        title: {
+          type: "string",
+          maxLength: LIMITS.title,
+          description: "A short name on one line, not a sentence. Required when creating.",
+        },
+        hook: {
+          type: "string",
+          maxLength: LIMITS.hook,
+          description: "One line: when this memory is useful. Default: the first line of body.",
+        },
+        body: {
+          type: "string",
+          maxLength: LIMITS.body,
+          description: "Markdown. [[m-xxxxxx]] links another memory. Required when creating.",
+        },
         tags: { type: "array", items: { type: "string", maxLength: LIMITS.tag }, maxItems: LIMITS.tags },
         links: {
           type: "array",

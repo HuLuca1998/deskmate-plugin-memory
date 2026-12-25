@@ -56,3 +56,14 @@ test("清单：导入、导出配了比默认 30 秒长的命令超时，名字�
     assert.deepEqual(Object.keys(opts), ["timeout"]);
   }
 });
+
+test("工具的参数说明里写着默认值和新建必填的那几项：agent 不用从报错里学", () => {
+  const props = (name: string) =>
+    (TOOL_SPECS.find((t) => t.name === name)?.inputSchema as { properties: Record<string, { description?: string }> }).properties;
+  const save = props("memory_save");
+  assert.match(save.title?.description ?? "", /Required when creating/);
+  assert.match(save.body?.description ?? "", /Required when creating/);
+  assert.match(save.hook?.description ?? "", /Default: the first line of body/);
+  assert.match(save.kind?.description ?? "", /Default project/);
+  assert.match(props("memory_search").limit?.description ?? "", /Default 10/);
+});
