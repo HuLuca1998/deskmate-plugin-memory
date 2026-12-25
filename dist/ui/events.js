@@ -1,6 +1,5 @@
 import { ICONS } from "./icons.js";
-import { charCount, computeOrganizeNotice, defaultFilter, parseSearchQuery, parseTagInput, removeQueryTag } from "./logic.js";
-import { draftFromRecord } from "./state.js";
+import { charCount, computeOrganizeNotice, defaultFilter, parseSearchQuery, removeQueryTag } from "./logic.js";
 function isEditableTarget(el) {
     if (!(el instanceof HTMLElement)) return false;
     const tag = el.tagName;
@@ -9,6 +8,11 @@ function isEditableTarget(el) {
 export function bindAppEvents(deps) {
     const { appEl, fileInput, state, actions, renderSidebarAndList, renderProjectsSlotOnly, renderTagsSlotOnly, renderDetail, renderModal, startCreate, reboot, toast } = deps;
     let searchTimer;
+    const pendingTagText = ()=>document.getElementById("tag-input")?.value.trim() ?? "";
+    const commitPendingTag = ()=>{
+        const raw = pendingTagText();
+        if (raw) actions.addDraftTags(raw);
+    };
     const setSearchValue = (val)=>{
         state.query = val;
         const input = document.getElementById("search-input");
@@ -105,11 +109,12 @@ export function bindAppEvents(deps) {
         if (btn.id === "retry-list-btn") return void actions.loadList(true, true);
         if (btn.id === "retry-detail-btn" && state.selectedId) return void actions.selectMemory(state.selectedId);
         if (btn.id === "confirm-delete-btn") return void actions.confirmPermanentDelete();
+        if (btn.id === "confirm-discard-btn") return actions.confirmDiscard();
         if (btn.id === "confirm-rename-tag-btn") {
             const input = document.getElementById("rename-tag-input");
             return void actions.confirmRenameTag(input?.value ?? "");
         }
-        if (btn.id === "create-btn" || btn.dataset.startCreate === "1") return startCreate();
+        if (btn.id === "create-btn" || btn.dataset.startCreate === "1") return actions.guardDraft(startCreate);
         if (btn.id === "export-btn") return void actions.handleExport();
         if (btn.id === "import-btn") return fileInput.click();
         if (btn.id === "clear-search-btn") return clearSearch();
@@ -201,8 +206,15 @@ export function bindAppEvents(deps) {
             renderSidebarAndList();
             return;
         }
-        if (btn.dataset.selectId) return void actions.selectMemory(btn.dataset.selectId);
-        if (btn.dataset.jumpId) return void actions.jumpToMemory(btn.dataset.jumpId);
+        if (btn.dataset.selectId) {
+            const id = btn.dataset.selectId;
+            if (id === state.selectedId && state.draft?.mode === "edit" && state.draft.id === id) return;
+            return actions.guardDraft(()=>void actions.selectMemory(id));
+        }
+        if (btn.dataset.jumpId) {
+            const id = btn.dataset.jumpId;
+            return actions.guardDraft(()=>void actions.jumpToMemory(id));
+        }
         if (btn.dataset.copyRef) {
             const ref = `[[${btn.dataset.copyRef}]]`;
             navigator.clipboard?.writeText(ref).then(()=>toast(`已复制引用 ${ref}`), ()=>toast(`引用：${ref}`));
@@ -213,7 +225,10 @@ export function bindAppEvents(deps) {
             renderDetail();
             return;
         }
-        if (btn.id === "save-btn") return void actions.saveDraft();
+        if (btn.id === "save-btn" || btn.id === "force-save-btn") {
+            commitPendingTag();
+            return void actions.saveDraft(btn.id === "force-save-btn");
+        }
         if (btn.id === "discard-btn") {
             if (state.draft?.mode === "create") {
                 state.draft = null;
@@ -222,12 +237,7 @@ export function bindAppEvents(deps) {
                     renderSidebarAndList();
                     renderDetail();
                 }
-            } else if (state.record) {
-                state.draft = draftFromRecord(state.record, state.draft?.links ?? []);
-                state.error = null;
-                state.remoteStale = false;
-                renderDetail();
-            }
+            } else actions.discardDraft();
             return;
         }
         if (btn.id === "reload-detail-btn" && state.selectedId) return void actions.selectMemory(state.selectedId);
@@ -277,7 +287,7 @@ export function bindAppEvents(deps) {
         }
         if (btn.dataset.revertRev) {
             const rev = Number(btn.dataset.revertRev);
-            if (Number.isFinite(rev)) return void actions.revertToVersion(rev);
+            if (Number.isFinite(rev)) return actions.guardDraft(()=>void actions.revertToVersion(rev));
         }
     });
     appEl.addEventListener("input", (ev)=>{
@@ -354,8 +364,7 @@ export function bindAppEvents(deps) {
         if (target?.id === "tag-input" && (ev.key === "Enter" || ev.key === "," || ev.key === "，")) {
             ev.preventDefault();
             if (!state.draft) return;
-            state.draft.tags = parseTagInput(target.value, state.draft.tags, state.limits.tags, state.limits.tag);
-            state.draft.dirty = true;
+            actions.addDraftTags(target.value);
             renderDetail();
             document.getElementById("tag-input")?.focus();
             return;
@@ -410,8 +419,9 @@ export function bindAppEvents(deps) {
             }
         }
         if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "s") {
-            if (state.draft && (state.draft.dirty || state.draft.mode === "create")) {
+            if (state.draft && (state.draft.dirty || state.draft.mode === "create" || pendingTagText())) {
                 ev.preventDefault();
+                commitPendingTag();
                 void actions.saveDraft();
             }
         }

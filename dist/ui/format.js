@@ -35,16 +35,24 @@ export function normalizeTag(raw) {
     return raw.trim().replace(/^#+/, "").toLowerCase().replace(/[^\p{L}\p{N}_-]+/gu, "-").replace(/^-+|-+$/g, "");
 }
 export function parseTagInput(raw, existing, maxTags, maxLen) {
-    const out = [
+    return addTags(raw, existing, maxTags, maxLen).tags;
+}
+export function addTags(raw, existing, maxTags, maxLen) {
+    const tags = [
         ...existing
     ];
-    const parts = raw.split(/[,，\s]+/);
-    for (const part of parts){
+    const rejected = [];
+    for (const part of raw.split(/[,，\s]+/)){
         const tag = normalizeTag(part);
-        if (!tag || charCount(tag) > maxLen) continue;
-        if (!out.includes(tag) && out.length < maxTags) out.push(tag);
+        if (!tag || tags.includes(tag)) continue;
+        if (charCount(tag) > maxLen) rejected.push(`标签「${tag}」超过 ${maxLen} 个字，没加上`);
+        else if (tags.length >= maxTags) rejected.push(`标签最多 ${maxTags} 个，「${tag}」没加上`);
+        else tags.push(tag);
     }
-    return out;
+    return {
+        tags,
+        rejected
+    };
 }
 export function isStaleItem(item, nowMs = Date.now()) {
     if (item.status !== "active") return false;

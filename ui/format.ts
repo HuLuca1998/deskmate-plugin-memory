@@ -60,14 +60,26 @@ export function normalizeTag(raw: string): string {
 
 /** 拆逗号/空格输入的多个标签并去重 */
 export function parseTagInput(raw: string, existing: string[], maxTags: number, maxLen: number): string[] {
-  const out = [...existing];
-  const parts = raw.split(/[,，\s]+/);
-  for (const part of parts) {
+  return addTags(raw, existing, maxTags, maxLen).tags;
+}
+
+/** 同上，另外说出哪几个没加上、为什么：以前超长的、满了以后的回车没有任何反应 */
+export function addTags(
+  raw: string,
+  existing: string[],
+  maxTags: number,
+  maxLen: number,
+): { tags: string[]; rejected: string[] } {
+  const tags = [...existing];
+  const rejected: string[] = [];
+  for (const part of raw.split(/[,，\s]+/)) {
     const tag = normalizeTag(part);
-    if (!tag || charCount(tag) > maxLen) continue;
-    if (!out.includes(tag) && out.length < maxTags) out.push(tag);
+    if (!tag || tags.includes(tag)) continue;
+    if (charCount(tag) > maxLen) rejected.push(`标签「${tag}」超过 ${maxLen} 个字，没加上`);
+    else if (tags.length >= maxTags) rejected.push(`标签最多 ${maxTags} 个，「${tag}」没加上`);
+    else tags.push(tag);
   }
-  return out;
+  return { tags, rejected };
 }
 
 /** 判定一条活跃记忆是否已 90 天没用过（无 lastUsedAt 时回退到 updatedAt / createdAt） */

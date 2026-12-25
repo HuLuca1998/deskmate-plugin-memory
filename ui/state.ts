@@ -39,6 +39,7 @@ export interface DraftMemory {
 
 export type ModalState =
   | { kind: "delete"; id: string; title: string }
+  | { kind: "discard"; title: string }
   | { kind: "renameTag"; from: string }
   | { kind: "importResult"; imported: number; skipped: { name: string; reason: string }[]; notes: string[] }
   | null;
@@ -59,6 +60,8 @@ export interface AppState {
   listError: string | null;
   selectedId: string | null;
   record: MemoryRecord | null;
+  /** 读到的这条记忆的关联（带标题）：放弃修改时还原、保存时比出改没改 */
+  links: LinkWithTitle[];
   backlinks: Backlink[];
   versions: VersionSummary[];
   draft: DraftMemory | null;
@@ -68,6 +71,8 @@ export interface AppState {
   saving: boolean;
   error: string | null;
   remoteStale: boolean;
+  /** 保存被后台拒了：页面读到的版本已经不是最新的，等主人选「载入最新的」还是「仍然保存我的」 */
+  conflict: boolean;
   budget: BudgetInfo | null;
   modal: ModalState;
   /** 正在导入、正在导出：按钮禁用，免得没反应时再点一次 */
@@ -92,6 +97,7 @@ export function createInitialState(): AppState {
     listError: null,
     selectedId: null,
     record: null,
+    links: [],
     backlinks: [],
     versions: [],
     draft: null,
@@ -101,6 +107,7 @@ export function createInitialState(): AppState {
     saving: false,
     error: null,
     remoteStale: false,
+    conflict: false,
     budget: null,
     modal: null,
     importing: false,
@@ -162,4 +169,44 @@ export function resolveDraftScope(draft: DraftMemory): Scope {
   const pname = draft.customProjectName.trim();
   if (!pid) throw new Error("请填写自定义项目 ID");
   return { type: "project", project: pid, ...(pname ? { name: pname } : {}) };
+}
+
+/** 草稿里有没有没保存的东西：切走、新建、回退之前要不要先问一句 */
+export function hasUnsavedWork(draft: DraftMemory | null): boolean {
+  if (!draft) return false;
+  if (draft.mode === "edit") return draft.dirty;
+  // 新建的草稿一打开就是「脏」的（保存键要亮着）；真写了字才算有东西可丢。标签可能是跟着左栏筛选带进来的，不算
+  return Boolean(draft.title.trim() || draft.hook.trim() || draft.body.trim() || draft.links.length > 0);
+}
+
+export interface DraftChanges {
+  kind?: Kind;
+  title?: string;
+  hook?: string;
+  body?: string;
+  tags?: string[];
+  links?: { to: string; rel: LinkRel }[];
+  scope?: Scope;
+}
+
+const sameScope = (a: Scope, b: Scope): boolean =>
+  a.type === b.type &&
+  (a.type !== "project" || b.type !== "project" || (a.project === b.project && (a.name ?? "") === (b.name ?? "")));
+
+/**
+ * 编辑时只提交改过的那几项。以前是整份草稿提交：主人只改了标题，agent 这时改了正文，
+ * 一保存正文就被草稿里的旧正文盖回去。带入、可对外不在里面——编辑时那两个是开关，点了当场就存，
+ * 跟着草稿再提交一遍会把 agent 改动后被自动关掉的带入重新打开。
+ */
+export function draftChanges(draft: DraftMemory, record: MemoryRecord, scope: Scope): DraftChanges {
+  const out: DraftChanges = {};
+  if (draft.kind !== record.kind) out.kind = draft.kind;
+  if (draft.title.trim() !== record.title) out.title = draft.title;
+  if (draft.hook.trim() !== record.hook) out.hook = draft.hook;
+  if (draft.body.replace(/\r\n?/g, "\n").trim() !== record.body) out.body = draft.body;
+  if (draft.tags.join("\n") !== record.tags.join("\n")) out.tags = [...draft.tags];
+  const pairs = (ls: { to: string; rel: LinkRel }[]) => ls.map((l) => `${l.rel}:${l.to}`).join("\n");
+  if (pairs(draft.links) !== pairs(record.links)) out.links = draft.links.map((l) => ({ to: l.to, rel: l.rel }));
+  if (!sameScope(scope, record.scope)) out.scope = scope;
+  return out;
 }

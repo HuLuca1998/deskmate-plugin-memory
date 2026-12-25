@@ -2,6 +2,7 @@
  * 「记忆」页全部后台读写动作（list / detail / search / create / patch / setStatus / remove / revert / renameTag / export / import）。
  */
 import {
+  addTags,
   charCount,
   deriveProjects,
   formatBudgetNotice,
@@ -11,7 +12,7 @@ import {
   selectVisibleItems,
 } from "./logic.ts";
 import type { MemoryClient } from "./rpc.ts";
-import { draftFromRecord, resolveDraftScope, type AppState } from "./state.ts";
+import { draftChanges, draftFromRecord, hasUnsavedWork, resolveDraftScope, type AppState } from "./state.ts";
 import {
   type ExportFile,
   type MemoryListItem,
@@ -32,6 +33,51 @@ export function createActions(deps: ActionDeps) {
   let searchSeq = 0;
   let detailSeq = 0;
   let listSeq = 0;
+  /** 带入、可对外的开关正在保存 */
+  let switching = false;
+  /** 主人点了「放弃修改」之后要接着做的事 */
+  let afterDiscard: (() => void) | undefined;
+
+  /**
+   * 会把眼前的草稿换掉的动作（点开另一条、新建、回退、跳到关联的那条）都从这里过：
+   * 草稿里有没保存的东西就先问一句，主人点「放弃修改」才接着做。以前直接换，写到一半的正文说没就没了。
+   */
+  function guardDraft(run: () => void): void {
+    if (!hasUnsavedWork(state.draft)) return run();
+    afterDiscard = run;
+    state.modal = { kind: "discard", title: state.draft?.title.trim() || state.record?.title || "新建的记忆" };
+    renderModal();
+  }
+
+  function confirmDiscard(): void {
+    if (state.modal?.kind !== "discard") return;
+    const run = afterDiscard;
+    afterDiscard = undefined;
+    state.modal = null;
+    renderModal();
+    run?.();
+  }
+
+  /** 放弃没保存的修改，回到读到的那一版（关联也还原） */
+  function discardDraft(): void {
+    if (!state.record) return;
+    state.draft = draftFromRecord(state.record, state.links);
+    state.error = null;
+    state.remoteStale = false;
+    state.conflict = false;
+    renderDetail();
+  }
+
+  /** 往草稿里加标签（输入框里回车、逗号，或保存前还留在框里没回车的）；没加上的说出原因 */
+  function addDraftTags(raw: string): void {
+    if (!state.draft || !raw.trim()) return;
+    const { tags, rejected } = addTags(raw, state.draft.tags, state.limits.tags, state.limits.tag);
+    if (tags.length !== state.draft.tags.length) {
+      state.draft.tags = tags;
+      state.draft.dirty = true;
+    }
+    for (const why of rejected) toast(why, "warn");
+  }
 
   const visibleItems = (): MemoryListItem[] =>
     selectVisibleItems(state.items, state.filter, state.query, state.searchHits);
@@ -69,6 +115,7 @@ export function createActions(deps: ActionDeps) {
     state.error = null;
     state.detailError = null;
     state.remoteStale = false;
+    state.conflict = false;
     state.budget = null;
     state.detailLoading = true;
     renderList();
@@ -78,6 +125,7 @@ export function createActions(deps: ActionDeps) {
       const res = await client.detail(id);
       if (seq !== detailSeq) return;
       state.record = res.memory;
+      state.links = res.links;
       state.backlinks = res.backlinks;
       state.versions = res.versions;
       state.draft = draftFromRecord(res.memory, res.links);
@@ -169,7 +217,11 @@ export function createActions(deps: ActionDeps) {
     await selectMemory(id);
   }
 
-  async function saveDraft(): Promise<void> {
+  /**
+   * 保存草稿。编辑时只提交改过的那几项，并带上读到的版本号：后台发现别处改过就不写、回 conflict，
+   * 页面出横幅让主人选。force：主人选了「仍然保存我的」，不带版本号再存一次（仍然只写改过的那几项）。
+   */
+  async function saveDraft(force = false): Promise<void> {
     const client = getClient();
     if (!client || !state.draft || state.saving) return;
     const d = state.draft;
@@ -213,17 +265,16 @@ export function createActions(deps: ActionDeps) {
             })
           : await client.patch({
               id: d.id!,
-              kind: d.kind,
-              title: d.title,
-              hook: d.hook,
-              body: d.body,
-              tags: d.tags,
-              links,
-              scope,
-              autoload: d.autoload,
-              share: d.share,
+              ...(state.record ? draftChanges(d, state.record, scope) : {}),
+              ...(force || !state.record ? {} : { rev: state.record.rev }),
             });
       state.saving = false;
+      if (res.conflict) {
+        // 没写：这条记忆在别处改过了。草稿原样留着，等主人选
+        state.conflict = true;
+        renderDetail();
+        return;
+      }
       const savedBudget = res.budget ?? null;
       state.selectedId = res.memory.id;
       await loadList(false);
@@ -232,7 +283,10 @@ export function createActions(deps: ActionDeps) {
         state.budget = savedBudget;
         renderDetail();
       }
-      toast(d.mode === "create" ? "已保存新记忆" : "已保存修改", "ok");
+      const also = res.superseded?.length
+        ? `；被取代的${res.superseded.map((s) => `「${s.title}」`).join("")}已归档`
+        : "";
+      toast(`${d.mode === "create" ? "已保存新记忆" : "已保存修改"}${also}`, "ok");
     } catch (e) {
       state.saving = false;
       state.error = e instanceof Error ? e.message : "保存失败";
@@ -241,7 +295,8 @@ export function createActions(deps: ActionDeps) {
   }
 
   async function toggleAutoload(): Promise<void> {
-    if (!state.draft) return;
+    // 上一次还没回来：不收第二次点击（两次保存谁后到算谁的，开关会停在主人没想要的那一边）
+    if (!state.draft || switching) return;
     const next = !state.draft.autoload;
     const client = getClient();
     if (state.draft.mode === "create" || !state.draft.id || !client) {
@@ -250,6 +305,7 @@ export function createActions(deps: ActionDeps) {
       renderDetail();
       return;
     }
+    switching = true;
     try {
       const res = await client.patch({ id: state.draft.id, autoload: next });
       state.draft.autoload = res.memory.autoload;
@@ -268,11 +324,13 @@ export function createActions(deps: ActionDeps) {
       void loadList(false);
     } catch (e) {
       toast(e instanceof Error ? e.message : "切换开场带入失败", "danger");
+    } finally {
+      switching = false;
     }
   }
 
   async function toggleShare(): Promise<void> {
-    if (!state.draft) return;
+    if (!state.draft || switching) return;
     const next = state.draft.share === "peer" ? "private" : "peer";
     const client = getClient();
     if (state.draft.mode === "create" || !state.draft.id || !client) {
@@ -281,6 +339,7 @@ export function createActions(deps: ActionDeps) {
       renderDetail();
       return;
     }
+    switching = true;
     try {
       const res = await client.patch({ id: state.draft.id, share: next });
       state.draft.share = res.memory.share;
@@ -290,6 +349,8 @@ export function createActions(deps: ActionDeps) {
       void loadList(false);
     } catch (e) {
       toast(e instanceof Error ? e.message : "切换共享状态失败", "danger");
+    } finally {
+      switching = false;
     }
   }
 
@@ -298,10 +359,14 @@ export function createActions(deps: ActionDeps) {
     if (!client || !state.record) return;
     const nextStatus = state.record.status === "archived" ? "active" : "archived";
     try {
-      await client.setStatus(state.record.id, nextStatus);
+      const res = await client.setStatus(state.record.id, nextStatus);
       toast(nextStatus === "archived" ? "已归档" : "已恢复为活跃", "ok");
       await loadList(false);
-      await selectMemory(state.record.id);
+      if (state.draft?.dirty && state.draft.id === res.memory.id) {
+        // 还有没保存的修改：只换状态（和版本号），草稿不动——归档不该顺手把正写着的字丢了
+        state.record = res.memory;
+        renderDetail();
+      } else await selectMemory(res.memory.id);
     } catch (e) {
       toast(e instanceof Error ? e.message : "操作失败", "danger");
     }
@@ -422,6 +487,10 @@ export function createActions(deps: ActionDeps) {
 
   return {
     visibleItems,
+    guardDraft,
+    confirmDiscard,
+    discardDraft,
+    addDraftTags,
     loadList,
     selectMemory,
     jumpToMemory,

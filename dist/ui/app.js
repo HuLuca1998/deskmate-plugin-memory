@@ -3,7 +3,7 @@ import { createActions } from "./actions.js";
 import { bindAppEvents } from "./events.js";
 import { ICONS } from "./icons.js";
 import { computeFacetCounts, computeOrganizeNotice, detailEffect, esc, hasActiveFilters, mergeChangedIds, parseSearchQuery } from "./logic.js";
-import { renderDeleteModal, renderDetailPane, renderImportResultModal, renderRenameTagModal } from "./render-detail.js";
+import { renderDeleteModal, renderDetailPane, renderDiscardModal, renderImportResultModal, renderRenameTagModal } from "./render-detail.js";
 import { renderFilters, renderListItems, renderListSubbar, renderNoticeBar, renderProjectsListItems, renderShell, renderTagsListItems } from "./render-list.js";
 import { MemoryClient } from "./rpc.js";
 import { createInitialState, createNewDraft } from "./state.js";
@@ -163,6 +163,7 @@ function renderDetail() {
         saving: state.saving,
         error: state.error,
         remoteStale: state.remoteStale,
+        conflict: state.conflict,
         budget: state.budget
     });
 }
@@ -175,6 +176,8 @@ function renderModal() {
     }
     if (state.modal.kind === "delete") {
         root.innerHTML = renderDeleteModal(state.modal.title);
+    } else if (state.modal.kind === "discard") {
+        root.innerHTML = renderDiscardModal(state.modal.title);
     } else if (state.modal.kind === "renameTag") {
         root.innerHTML = renderRenameTagModal(state.modal.from);
         const input = document.getElementById("rename-tag-input");
@@ -186,6 +189,8 @@ function renderModal() {
 }
 function startCreate() {
     state.record = null;
+    state.links = [];
+    state.conflict = false;
     state.backlinks = [];
     state.versions = [];
     state.previewMode = false;

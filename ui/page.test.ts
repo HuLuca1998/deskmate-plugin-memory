@@ -4,7 +4,9 @@ import { createActions } from "./actions.ts";
 import { detailEffect, importRefusal, mergeChangedIds } from "./logic.ts";
 import { readBundle, readChanged, readDetail, readHits, readImport, readLimits, readList, readPatch } from "./read.ts";
 import { MemoryClient } from "./rpc.ts";
-import { createInitialState } from "./state.ts";
+import { createInitialState, createNewDraft, draftChanges, draftFromRecord, hasUnsavedWork } from "./state.ts";
+import { addTags, defaultFilter } from "./logic.ts";
+import { readRecord } from "./read.ts";
 import { DEFAULT_LIMITS } from "./types.ts";
 
 /** 不碰 DOM 的页面：真的 actions + 真的 MemoryClient，后台换成一个函数 */
@@ -252,4 +254,150 @@ test("别处改了记忆：改的不是眼前这条就不动详情；是这条�
   assert.deepEqual(mergeChangedIds({ ids: ["m-aaaaaa"] }, { ids: ["m-bbbbbb", "m-aaaaaa"] }), { ids: ["m-aaaaaa", "m-bbbbbb"] });
   assert.deepEqual(mergeChangedIds({ ids: ["m-aaaaaa"] }, { ids: null }), { ids: null });
   assert.deepEqual(mergeChangedIds({ ids: null }, { ids: ["m-aaaaaa"] }), { ids: null });
+});
+
+// ---- 草稿：没保存的修改不悄悄丢、只提交改过的、别处改过时让主人选 ----
+
+/** 一个记着调用的假后台：一条记忆 m-aaaaaa，关联着 m-bbbbbb */
+function editing(patchReply?: (args: Record<string, unknown>) => unknown) {
+  const calls: { method: string; args: Record<string, unknown> }[] = [];
+  const mem = record("m-aaaaaa", { title: "原标题", body: "原正文", tags: ["a"], links: [{ to: "m-bbbbbb", rel: "related" }], rev: 3 });
+  const p = page((method, args) => {
+    calls.push({ method, args: (args ?? {}) as Record<string, unknown> });
+    if (method === "memory.list") return listOf(item("m-aaaaaa"), item("m-bbbbbb"), item("m-cccccc"));
+    if (method === "memory.detail") {
+      const id = (args as { id: string }).id;
+      return {
+        memory: id === "m-aaaaaa" ? mem : record(id),
+        links: id === "m-aaaaaa" ? [{ to: "m-bbbbbb", rel: "related", title: "另一条" }] : [],
+        backlinks: [],
+        versions: [],
+      };
+    }
+    if (method === "memory.patch") return patchReply?.(args as Record<string, unknown>) ?? { memory: { ...mem, rev: 4 } };
+    if (method === "memory.setStatus") return { memory: { ...mem, status: "archived", archivedReason: "archived by owner", rev: 4 } };
+    return { memory: mem };
+  });
+  const sent = (method: string) => calls.filter((c) => c.method === `memory.${method}`).map((c) => c.args);
+  return { ...p, calls, sent };
+}
+
+test("草稿里有没有没保存的东西：编辑看改没改；新建要真写了字才算（跟着筛选带进来的标签不算）", () => {
+  const m = readRecord(record("m-aaaaaa"))!;
+  const clean = draftFromRecord(m, []);
+  assert.equal(hasUnsavedWork(null), false);
+  assert.equal(hasUnsavedWork(clean), false);
+  assert.equal(hasUnsavedWork({ ...clean, dirty: true }), true);
+  const fresh = createNewDraft({ ...defaultFilter(), tags: ["dev"] }, []);
+  assert.equal(fresh.dirty, true, "新建的草稿一打开保存键就亮着");
+  assert.equal(hasUnsavedWork(fresh), false, "但什么都没写，换走不用问");
+  assert.equal(hasUnsavedWork({ ...fresh, body: "写了一句" }), true);
+  assert.equal(hasUnsavedWork({ ...fresh, title: "  " }), false);
+  assert.equal(hasUnsavedWork({ ...fresh, links: [{ to: "m-bbbbbb", rel: "related" }] }), true);
+});
+
+test("编辑时只提交改过的那几项：没动的字段、首尾空白的差别不提交；带入、可对外从不跟着草稿提交", () => {
+  const m = readRecord(record("m-aaaaaa", { title: "标题", hook: "摘要", body: "第一行\n第二行", tags: ["a", "b"], links: [{ to: "m-bbbbbb", rel: "related" }], scope: { type: "project", project: "pa", name: "alpha" } }))!;
+  const d = draftFromRecord(m, [{ to: "m-bbbbbb", rel: "related", title: "另一条" }]);
+  assert.deepEqual(draftChanges(d, m, d.scope), {});
+  assert.deepEqual(draftChanges({ ...d, title: " 标题 ", body: "第一行\r\n第二行\n", autoload: true, share: "peer" }, m, d.scope), {});
+  assert.deepEqual(draftChanges({ ...d, title: "新标题" }, m, d.scope), { title: "新标题" });
+  assert.deepEqual(draftChanges({ ...d, hook: "" }, m, d.scope), { hook: "" });
+  assert.deepEqual(draftChanges({ ...d, tags: ["b", "a"] }, m, d.scope), { tags: ["b", "a"] });
+  assert.deepEqual(draftChanges({ ...d, kind: "feedback", links: [] }, m, d.scope), { kind: "feedback", links: [] });
+  assert.deepEqual(
+    draftChanges({ ...d, links: [{ to: "m-bbbbbb", rel: "supersedes", title: "另一条" }] }, m, d.scope),
+    { links: [{ to: "m-bbbbbb", rel: "supersedes" }] },
+  );
+  assert.deepEqual(draftChanges(d, m, { type: "general" }), { scope: { type: "general" } });
+  assert.deepEqual(draftChanges(d, m, { type: "project", project: "pa", name: "alpha" }), {});
+});
+
+test("标签输入：超长的、满了以后的说出为什么没加上；重复的、空的不出声", () => {
+  assert.deepEqual(addTags("Build, #dev，build", ["x"], 8, 24), { tags: ["x", "build", "dev"], rejected: [] });
+  assert.deepEqual(addTags("y".repeat(25), [], 8, 24), { tags: [], rejected: [`标签「${"y".repeat(25)}」超过 24 个字，没加上`] });
+  assert.deepEqual(addTags("c d", ["a", "b"], 3, 24), { tags: ["a", "b", "c"], rejected: ["标签最多 3 个，「d」没加上"] });
+  assert.deepEqual(addTags("  ,, ", ["a"], 8, 24), { tags: ["a"], rejected: [] });
+});
+
+test("没保存的修改不悄悄丢：会换掉草稿的动作先问，点了「放弃修改」才接着做；没东西可丢的直接做", async () => {
+  const p = editing();
+  await p.actions.selectMemory("m-aaaaaa");
+  let ran = 0;
+  p.actions.guardDraft(() => void ran++);
+  assert.equal(ran, 1, "没改过：直接做");
+  p.state.draft!.body = "写到一半的正文";
+  p.state.draft!.dirty = true;
+  p.actions.guardDraft(() => void p.actions.selectMemory("m-cccccc"));
+  assert.deepEqual(p.state.modal, { kind: "discard", title: "原标题" });
+  assert.equal(p.state.selectedId, "m-aaaaaa", "还没换");
+  assert.equal(p.state.draft?.body, "写到一半的正文");
+  // 主人点了「继续编辑」（弹窗关掉）：什么都不做
+  p.state.modal = null;
+  p.actions.confirmDiscard();
+  assert.equal(p.state.selectedId, "m-aaaaaa");
+  // 再来一次，这回点「放弃修改」
+  p.actions.guardDraft(() => void p.actions.selectMemory("m-cccccc"));
+  p.actions.confirmDiscard();
+  assert.equal(p.state.modal, null);
+  assert.equal(p.state.selectedId, "m-cccccc");
+});
+
+test("保存只带改过的字段和读到的版本号；别处改过时后台不写，草稿原样留着等主人选；「仍然保存我的」不带版本号再存", async () => {
+  let reply: (args: Record<string, unknown>) => unknown = (a) => ({ memory: record("m-aaaaaa", { rev: 5 }), conflict: a.rev !== undefined });
+  const p = editing((a) => reply(a));
+  await p.actions.selectMemory("m-aaaaaa");
+  p.state.draft!.title = "我改的标题";
+  p.state.draft!.dirty = true;
+  await p.actions.saveDraft();
+  assert.deepEqual(p.sent("patch"), [{ id: "m-aaaaaa", title: "我改的标题", rev: 3, client: p.sent("patch")[0]?.client }]);
+  assert.equal(p.state.conflict, true);
+  assert.equal(p.state.draft?.title, "我改的标题", "草稿还在");
+  assert.equal(p.state.draft?.dirty, true);
+  assert.equal(p.state.saving, false);
+  assert.equal(p.sent("detail").length, 1, "没有重读把草稿换掉");
+  await p.actions.saveDraft(true);
+  const forced = p.sent("patch")[1];
+  assert.deepEqual([forced?.title, forced?.rev, "body" in (forced ?? {}), "autoload" in (forced ?? {})], ["我改的标题", undefined, false, false]);
+  assert.equal(p.state.conflict, false, "存上了，横幅收掉");
+  assert.deepEqual(p.toasts, ["已保存修改"]);
+  // 顺带归档了谁，提示里说
+  reply = () => ({ memory: record("m-aaaaaa", { rev: 6 }), superseded: [{ id: "m-bbbbbb", title: "旧的那条" }] });
+  p.state.draft!.links = [{ to: "m-bbbbbb", rel: "supersedes" }];
+  p.state.draft!.dirty = true;
+  await p.actions.saveDraft();
+  assert.equal(p.toasts.at(-1), "已保存修改；被取代的「旧的那条」已归档");
+});
+
+test("放弃修改连关联一起还原；带入开关还没回来时再点不发第二次；有没保存的修改时归档不动草稿", async () => {
+  let release: (v: unknown) => void = () => {};
+  let hold = false;
+  const p = editing(() => (hold ? new Promise((r) => (release = r)) : { memory: record("m-aaaaaa", { autoload: true, rev: 4 }) }));
+  await p.actions.selectMemory("m-aaaaaa");
+  p.state.draft!.links = [];
+  p.state.draft!.dirty = true;
+  p.actions.discardDraft();
+  assert.deepEqual(p.state.draft?.links, [{ to: "m-bbbbbb", rel: "related", title: "另一条" }]);
+  assert.equal(p.state.draft?.dirty, false);
+
+  hold = true;
+  const first = p.actions.toggleAutoload();
+  // 第二次点击不等它（要是真发出去了，这一次永远等不回来）：过一拍看发了几次
+  void p.actions.toggleAutoload();
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(p.sent("patch").length, 1);
+  release({ memory: record("m-aaaaaa", { autoload: true, rev: 4 }) });
+  await first;
+  assert.equal(p.state.draft?.autoload, true);
+  assert.equal(p.state.record?.rev, 4, "版本号跟上，之后保存不会被当成冲突");
+
+  p.state.draft!.body = "还没保存的一段";
+  p.state.draft!.dirty = true;
+  await p.actions.toggleArchive();
+  assert.equal(p.state.record?.status, "archived");
+  assert.equal(p.state.draft?.body, "还没保存的一段");
+
+  p.actions.addDraftTags(`新标签 ${"y".repeat(25)}`);
+  assert.deepEqual(p.state.draft?.tags, ["a", "新标签"]);
+  assert.equal(p.toasts.at(-1), `标签「${"y".repeat(25)}」超过 24 个字，没加上`);
 });

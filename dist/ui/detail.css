@@ -121,6 +121,24 @@
   min-width: 0;
 }
 
+/* 带两个写字按钮的横幅：窄的时候按钮换到下一行 */
+.inline-banner.wrap {
+  flex-wrap: wrap;
+}
+
+.banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.inline-banner .text-btn.sm {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
 .field-group {
   display: flex;
   flex-direction: column;

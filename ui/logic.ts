@@ -21,6 +21,7 @@ import {
 } from "./types.ts";
 
 export {
+  addTags,
   charCount,
   deriveProjects,
   esc,

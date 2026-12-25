@@ -39,6 +39,7 @@ export interface DetailRenderState {
   saving: boolean;
   error: string | null;
   remoteStale: boolean;
+  conflict: boolean;
   budget: BudgetInfo | null;
 }
 
@@ -298,10 +299,17 @@ export function renderDetailPane(state: DetailRenderState): string {
           : ""
       }
       ${
-        state.remoteStale
-          ? `<div class="inline-banner info" role="status">
-              <span class="banner-text">${ICONS.refresh}<span>这条记忆在后台已有更新，你有未保存的修改。</span></span>
-              <button type="button" class="icon-btn xs" id="reload-detail-btn" title="载入后台最新版本" aria-label="载入后台最新版本">${ICONS.refresh}</button>
+        state.remoteStale || state.conflict
+          ? `<div class="inline-banner info wrap" role="alert">
+              <span class="banner-text">${ICONS.refresh}<span>${
+                state.conflict
+                  ? "还没保存：这条记忆刚在别处改过（比如 agent 写了新内容）。"
+                  : "这条记忆在别处改过了，你这边还有没保存的修改。"
+              }</span></span>
+              <span class="banner-actions">
+                <button type="button" class="text-btn sm" id="reload-detail-btn" title="换成别处改过的最新内容，你没保存的修改会丢掉">载入最新的，放弃我的修改</button>
+                <button type="button" class="text-btn sm" id="force-save-btn" title="只把你改过的那几项写上去，别处改的其余内容不动">仍然保存我的</button>
+              </span>
             </div>`
           : ""
       }
@@ -420,6 +428,22 @@ export function renderDeleteModal(title: string): string {
         <div class="modal-footer">
           <button type="button" class="text-btn" data-close-modal="1">取消</button>
           <button type="button" class="text-btn destructive" id="confirm-delete-btn">永久删除</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+/** 草稿里有没保存的修改，主人点了会把它换掉的东西：先问。后果由主人拍板，按钮写字（硬规矩 7） */
+export function renderDiscardModal(title: string): string {
+  return `
+    <div class="modal-backdrop" data-close-modal="1">
+      <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="discard-modal-title">
+        <h3 id="discard-modal-title" class="modal-title">放弃没保存的修改？</h3>
+        <p class="modal-desc">「<strong>${esc(title)}</strong>」还有没保存的修改，离开后这些修改就没了。</p>
+        <div class="modal-footer">
+          <button type="button" class="text-btn" data-close-modal="1">继续编辑</button>
+          <button type="button" class="text-btn destructive" id="confirm-discard-btn">放弃修改</button>
         </div>
       </div>
     </div>

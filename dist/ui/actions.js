@@ -1,11 +1,47 @@
-import { charCount, deriveProjects, formatBudgetNotice, importRefusal, normalizeTag, parseSearchQuery, selectVisibleItems } from "./logic.js";
-import { draftFromRecord, resolveDraftScope } from "./state.js";
+import { addTags, charCount, deriveProjects, formatBudgetNotice, importRefusal, normalizeTag, parseSearchQuery, selectVisibleItems } from "./logic.js";
+import { draftChanges, draftFromRecord, hasUnsavedWork, resolveDraftScope } from "./state.js";
 import "./types.js";
 export function createActions(deps) {
     const { state, getClient, renderList, renderDetail, renderModal, toast } = deps;
     let searchSeq = 0;
     let detailSeq = 0;
     let listSeq = 0;
+    let switching = false;
+    let afterDiscard;
+    function guardDraft(run) {
+        if (!hasUnsavedWork(state.draft)) return run();
+        afterDiscard = run;
+        state.modal = {
+            kind: "discard",
+            title: state.draft?.title.trim() || state.record?.title || "新建的记忆"
+        };
+        renderModal();
+    }
+    function confirmDiscard() {
+        if (state.modal?.kind !== "discard") return;
+        const run = afterDiscard;
+        afterDiscard = undefined;
+        state.modal = null;
+        renderModal();
+        run?.();
+    }
+    function discardDraft() {
+        if (!state.record) return;
+        state.draft = draftFromRecord(state.record, state.links);
+        state.error = null;
+        state.remoteStale = false;
+        state.conflict = false;
+        renderDetail();
+    }
+    function addDraftTags(raw) {
+        if (!state.draft || !raw.trim()) return;
+        const { tags, rejected } = addTags(raw, state.draft.tags, state.limits.tags, state.limits.tag);
+        if (tags.length !== state.draft.tags.length) {
+            state.draft.tags = tags;
+            state.draft.dirty = true;
+        }
+        for (const why of rejected)toast(why, "warn");
+    }
     const visibleItems = ()=>selectVisibleItems(state.items, state.filter, state.query, state.searchHits);
     async function runSearch(rawQuery) {
         const client = getClient();
@@ -38,6 +74,7 @@ export function createActions(deps) {
         state.error = null;
         state.detailError = null;
         state.remoteStale = false;
+        state.conflict = false;
         state.budget = null;
         state.detailLoading = true;
         renderList();
@@ -46,6 +83,7 @@ export function createActions(deps) {
             const res = await client.detail(id);
             if (seq !== detailSeq) return;
             state.record = res.memory;
+            state.links = res.links;
             state.backlinks = res.backlinks;
             state.versions = res.versions;
             state.draft = draftFromRecord(res.memory, res.links);
@@ -135,7 +173,7 @@ export function createActions(deps) {
         }
         await selectMemory(id);
     }
-    async function saveDraft() {
+    async function saveDraft(force = false) {
         const client = getClient();
         if (!client || !state.draft || state.saving) return;
         const d = state.draft;
@@ -179,17 +217,17 @@ export function createActions(deps) {
                 share: d.share
             }) : await client.patch({
                 id: d.id,
-                kind: d.kind,
-                title: d.title,
-                hook: d.hook,
-                body: d.body,
-                tags: d.tags,
-                links,
-                scope,
-                autoload: d.autoload,
-                share: d.share
+                ...state.record ? draftChanges(d, state.record, scope) : {},
+                ...force || !state.record ? {} : {
+                    rev: state.record.rev
+                }
             });
             state.saving = false;
+            if (res.conflict) {
+                state.conflict = true;
+                renderDetail();
+                return;
+            }
             const savedBudget = res.budget ?? null;
             state.selectedId = res.memory.id;
             await loadList(false);
@@ -198,7 +236,8 @@ export function createActions(deps) {
                 state.budget = savedBudget;
                 renderDetail();
             }
-            toast(d.mode === "create" ? "已保存新记忆" : "已保存修改", "ok");
+            const also = res.superseded?.length ? `；被取代的${res.superseded.map((s)=>`「${s.title}」`).join("")}已归档` : "";
+            toast(`${d.mode === "create" ? "已保存新记忆" : "已保存修改"}${also}`, "ok");
         } catch (e) {
             state.saving = false;
             state.error = e instanceof Error ? e.message : "保存失败";
@@ -206,7 +245,7 @@ export function createActions(deps) {
         }
     }
     async function toggleAutoload() {
-        if (!state.draft) return;
+        if (!state.draft || switching) return;
         const next = !state.draft.autoload;
         const client = getClient();
         if (state.draft.mode === "create" || !state.draft.id || !client) {
@@ -215,6 +254,7 @@ export function createActions(deps) {
             renderDetail();
             return;
         }
+        switching = true;
         try {
             const res = await client.patch({
                 id: state.draft.id,
@@ -237,10 +277,12 @@ export function createActions(deps) {
             void loadList(false);
         } catch (e) {
             toast(e instanceof Error ? e.message : "切换开场带入失败", "danger");
+        } finally{
+            switching = false;
         }
     }
     async function toggleShare() {
-        if (!state.draft) return;
+        if (!state.draft || switching) return;
         const next = state.draft.share === "peer" ? "private" : "peer";
         const client = getClient();
         if (state.draft.mode === "create" || !state.draft.id || !client) {
@@ -249,6 +291,7 @@ export function createActions(deps) {
             renderDetail();
             return;
         }
+        switching = true;
         try {
             const res = await client.patch({
                 id: state.draft.id,
@@ -265,6 +308,8 @@ export function createActions(deps) {
             void loadList(false);
         } catch (e) {
             toast(e instanceof Error ? e.message : "切换共享状态失败", "danger");
+        } finally{
+            switching = false;
         }
     }
     async function toggleArchive() {
@@ -272,10 +317,13 @@ export function createActions(deps) {
         if (!client || !state.record) return;
         const nextStatus = state.record.status === "archived" ? "active" : "archived";
         try {
-            await client.setStatus(state.record.id, nextStatus);
+            const res = await client.setStatus(state.record.id, nextStatus);
             toast(nextStatus === "archived" ? "已归档" : "已恢复为活跃", "ok");
             await loadList(false);
-            await selectMemory(state.record.id);
+            if (state.draft?.dirty && state.draft.id === res.memory.id) {
+                state.record = res.memory;
+                renderDetail();
+            } else await selectMemory(res.memory.id);
         } catch (e) {
             toast(e instanceof Error ? e.message : "操作失败", "danger");
         }
@@ -403,6 +451,10 @@ export function createActions(deps) {
     }
     return {
         visibleItems,
+        guardDraft,
+        confirmDiscard,
+        discardDraft,
+        addDraftTags,
         loadList,
         selectMemory,
         jumpToMemory,

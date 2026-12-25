@@ -18,6 +18,7 @@ import {
 import {
   renderDeleteModal,
   renderDetailPane,
+  renderDiscardModal,
   renderImportResultModal,
   renderRenameTagModal,
 } from "./render-detail.ts";
@@ -210,6 +211,7 @@ function renderDetail(): void {
     saving: state.saving,
     error: state.error,
     remoteStale: state.remoteStale,
+    conflict: state.conflict,
     budget: state.budget,
   });
 }
@@ -223,6 +225,8 @@ function renderModal(): void {
   }
   if (state.modal.kind === "delete") {
     root.innerHTML = renderDeleteModal(state.modal.title);
+  } else if (state.modal.kind === "discard") {
+    root.innerHTML = renderDiscardModal(state.modal.title);
   } else if (state.modal.kind === "renameTag") {
     root.innerHTML = renderRenameTagModal(state.modal.from);
     const input = document.getElementById("rename-tag-input") as HTMLInputElement | null;
@@ -235,6 +239,8 @@ function renderModal(): void {
 
 function startCreate(): void {
   state.record = null;
+  state.links = [];
+  state.conflict = false;
   state.backlinks = [];
   state.versions = [];
   state.previewMode = false;
