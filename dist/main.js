@@ -47,10 +47,10 @@ function wrote(out) {
     return !(r?.unchanged === true || r?.conflict === true || r?.changed === 0 || r?.imported === 0);
 }
 async function hostProjects(ctx) {
-    const list = ctx.projects?.list;
-    if (typeof list !== "function") return [];
+    const projects = ctx.projects;
+    if (typeof projects?.list !== "function") return [];
     try {
-        const got = await list();
+        const got = await projects.list.call(projects);
         if (!Array.isArray(got)) return [];
         const out = [];
         for (const x of got.slice(0, 500)){

@@ -88,10 +88,10 @@ function wrote(out: unknown): boolean {
  * 老一点的宿主没有这个能力、调用出错，都当成没有——页面退回原来的做法。
  */
 async function hostProjects(ctx: Ctx): Promise<{ id: string; name?: string }[]> {
-  const list = (ctx as { projects?: { list?: unknown } }).projects?.list;
-  if (typeof list !== "function") return [];
+  const projects = (ctx as { projects?: { list?: unknown } }).projects;
+  if (typeof projects?.list !== "function") return [];
   try {
-    const got: unknown = await (list as () => Promise<unknown>)();
+    const got: unknown = await (projects.list as () => unknown).call(projects);
     if (!Array.isArray(got)) return [];
     const out: { id: string; name?: string }[] = [];
     for (const x of got.slice(0, 500)) {

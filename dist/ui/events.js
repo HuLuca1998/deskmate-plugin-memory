@@ -399,6 +399,7 @@ export function bindAppEvents(deps) {
     });
     window.addEventListener("keydown", (ev)=>{
         if (state.modal) {
+            if (isComposingKey(ev)) return;
             if (ev.key === "Escape") {
                 ev.preventDefault();
                 state.modal = null;

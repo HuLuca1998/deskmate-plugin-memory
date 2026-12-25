@@ -444,6 +444,8 @@ export function bindAppEvents(deps: EventDeps): void {
   window.addEventListener("keydown", (ev) => {
     // 弹窗开着：Tab 圈在弹窗里，快捷键只认 Esc（不然 ⌘S 会把弹窗背后的草稿存了）
     if (state.modal) {
+      // 输入法组字中的 Esc 是取消这次组字，不是关弹窗（改名框里正打着拼音）
+      if (isComposingKey(ev)) return;
       if (ev.key === "Escape") {
         ev.preventDefault();
         state.modal = null;
